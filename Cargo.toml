@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/midi", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+authors = ["Tomasz Tajmajer"]
+readme = "README.md"
+keywords = ["midi", "music", "chords", "improvisation", "alsa"]
+categories = ["multimedia::audio"]

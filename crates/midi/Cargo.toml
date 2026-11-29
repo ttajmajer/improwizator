@@ -1,0 +1,17 @@
+[package]
+name = "midi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Real-time MIDI engine and ALSA-seq outputs for Improwizator."
+publish = false
+
+[dependencies]
+impro-core = { path = "../core" }
+midir = "0.11"
+libc = "0.2"
+ctrlc = { version = "3", features = ["termination"] }
+
+[dev-dependencies]
+alsa = "0.12"

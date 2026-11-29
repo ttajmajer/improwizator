@@ -1,0 +1,249 @@
+# Improwizator
+
+**English** | [Polski](README.pl.md)
+
+**Improwizator** is a desktop instrument for assisted improvisation on Linux. It generates chord
+progressions in a chosen key, scale and style, and plays them as three parts (PAD, BASS and ARP)
+over MIDI to your synthesizers. You play along, change the key, scale or style live, and every
+part follows the current chord, so everything stays in key.
+
+![Improwizator: dark theme, playing a Modal progression in C Dorian](docs/img/panel.png)
+
+![Improwizator: light theme](docs/img/panel-light.png)
+
+> The interface is available in English and Polish (toggle `EN | PL` in the panel header).
+> Full documentation in English: [docs/en](docs/en); Polish originals in [docs](docs).
+
+## Features
+
+- **Progression generator** with three styles: Classic, Pop (tonic, subdominant and dominant flow
+  with cadences) and Modal (mode-characteristic chords and vamps). Complexity, tension, phrase length
+  and phrase ending are adjustable. It is deterministic: the same seed and settings always give the
+  same progression, so you can come back to one you liked.
+- **12 keys and 7 modes** (major, minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian), 1 to 16
+  chords per progression, 1, 2 or 4 bars per chord.
+- **Three parts, each on its own MIDI port and channel:**
+  - **PAD**: chords with 1 to 8 voices, close/open/wide voicing, smooth voice leading, inversions,
+    rhythm;
+  - **BASS**: root of the key or of the chord, octave/fifth variants, rhythms from whole notes to
+    sixteenth triplets, accents;
+  - **ARP**: arpeggiator with up/down/random/chord patterns, 1 to 4 octaves, ratchets, gate.
+- **Change acceptance modes:** a structural change (key, scale, style and so on) enters on the next
+  bar, at the end of the current sequence, or only after you confirm it. The progression never
+  breaks mid-phrase unless you want it to.
+- **Note safety:** every NOTE ON has a NOTE OFF; STOP, PANIC, closing the window and starting the
+  app all send All Notes Off.
+- English and Polish interface, switchable live; dark and light themes.
+- A real-time MIDI thread that is independent of the GUI.
+
+## Installation
+
+Requirements:
+
+- Linux with the ALSA sequencer (`/dev/snd/seq`) and a graphical session (X11 or Wayland).
+- Rust stable (see `rust-toolchain.toml`), installed e.g. via <https://rustup.rs>.
+- ALSA headers and `pkg-config`:
+  - Debian/Ubuntu: `sudo apt install libasound2-dev pkg-config`
+  - Arch/Manjaro: `sudo pacman -S alsa-lib pkgconf`
+  - Fedora: `sudo dnf install alsa-lib-devel pkgconf`
+
+Build and run:
+
+```
+git clone <repository-url> improwizator
+cd improwizator
+cargo run -p app --release
+```
+
+The binary ends up in `target/release/app`; you can copy it anywhere.
+
+Options (environment variables):
+
+```
+IMPRO_LANG=en|pl         # UI language (default from the system locale: pl* -> Polish, otherwise English)
+IMPRO_THEME=light|dark   # window theme (default: system theme)
+IMPRO_STYLE=classic|pop|modal   # starting generator style (default: pop)
+```
+
+The language can also be switched at any time with the `EN | PL` toggle in the panel header.
+
+## Getting started
+
+### 1. Connect the synthesizers
+
+Improwizator does not make sound itself. It creates three MIDI output ports, which exist while the app
+is running:
+
+| Part | ALSA port | Default channel |
+|---|---|---|
+| PAD | `improwizator-pad:pad` | 1 |
+| BASS | `improwizator-bass:bass` | 2 |
+| ARP | `improwizator-arp:arp` | 3 |
+
+Connect them to hardware synths (USB-MIDI) or software synths.
+
+**ALSA (lowest latency):**
+
+```
+aconnect -l                                       # list clients and ports
+aconnect improwizator-pad:pad  <client>:<port>    # e.g. aconnect improwizator-pad:pad 24:0
+aconnect improwizator-bass:bass <client>:<port>
+aconnect improwizator-arp:arp  <client>:<port>
+```
+
+**PipeWire:** the ports are visible as `Midi-Bridge:improwizator-pad:pad` and so on. Connect them in
+`qpwgraph`/Helvum or from the command line:
+
+```
+pw-link -o | grep improwizator
+pw-link 'Midi-Bridge:improwizator-pad:pad' '<synth>:<midi-in>'
+```
+
+**One-command demo:** `scripts/demo.sh` builds the app, starts three instances of the free Helm synth
+(LV2 via `jalv`) and connects MIDI and audio. It needs PipeWire with wireplumber, `pipewire-jack`,
+`jalv` and Helm.
+
+### 2. Play
+
+1. Choose a **KEY** and a **SCALE**.
+2. Choose a style in the **GENERATOR** plate (CLASSIC / POP / MODAL) and the number of chords
+   (**BARS**).
+3. Press **START**. The display shows the current chord, the notes of each part and the bar number;
+   the current chord pad lights up in **PROGRESSION**.
+4. Don't like the progression? Turn **SEED** or press **RANDOM SEED**. Write down the seed shown on
+   the display if you want to come back to a progression.
+5. In the default mode (SEQ.+OK), changes blink and wait. Press **APPLY** and they enter at the start
+   of the next sequence.
+6. **STOP** stops playback; **PANIC** silences hanging notes and keeps playing.
+
+![A pending key change: D blinks, APPLY lights up, the display shows "WAITING FOR APPLY"](docs/img/panel-pending.png)
+
+## Interface
+
+Mouse controls:
+
+- **Knobs:** drag vertically or use the mouse wheel. **Double-click** resets the default.
+- **Buttons:** click; the LED shows the selected option.
+- The mouse wheel over the PROGRESSION STYLE and PHRASE ENDING rows scrolls the selection.
+
+### Main screen: HARMONY
+
+![Main screen](docs/img/screen-harmonia.png)
+
+| Label | Meaning |
+|---|---|
+| TEMPO | 20 to 400 BPM (default 120); takes effect on the next bar |
+| BARS | number of chords in the progression, 1 to 16 (default 8) |
+| SEED / RANDOM SEED | generator seed / new random seed |
+| PROGRESSION | chord pads with Roman-numeral degree; the current one is lit |
+| SCALE | MAJOR, MINOR, DORIAN, PHRYGIAN, LYDIAN, MIXOLYD., LOCRIAN |
+| BARS PER CHORD | 1, 2 or 4 |
+| KEY | C to B |
+| APPLY CHANGES | when changes enter: BAR (next bar), SEQ. (end of sequence), SEQ.+OK (end of sequence after APPLY) |
+| START / STOP, APPLY, PANIC | start/stop, apply pending changes, all notes off |
+
+The display shows the key, scale, style, tempo, the current chord and its degree, the notes of PAD,
+BAS and ARP, the bar number, the position in the progression and the status (`PLAY`, `STOP`,
+`PENDING`, `WAITING FOR APPLY`).
+
+### BASS and ARP
+
+![BASS and ARP plates](docs/img/plates-bass-arp.png)
+
+| Label | Meaning |
+|---|---|
+| MUTE, VELOCITY, GATE | mute (immediate), velocity 1 to 127, note length 5% to 95% |
+| PORT / CH | output port 1 to 3 and MIDI channel 1 to 16 |
+| OCTAVE (bass) | octave 0 to 4 |
+| KEY / CHORD (bass) | bass follows the root of the key or of the current chord |
+| 1, 1+8, 1+5, 1+5+8 (bass) | root, plus octave, plus fifth |
+| HOLD, BAR, 1/2 … 1/16T | rhythm: hold, whole bar, note values, triplets |
+| ACCENT | stronger first note of every beat |
+| OCTAVES, RATCHET (arp) | range of 1 to 4 octaves, repeats x1 to x4 per step |
+| UP, DOWN, UP-DN, RANDOM, CHORD, 1-3-2-4 (arp) | arpeggio pattern |
+| CONT. (arp) | continuous: the pattern runs across chord changes instead of restarting |
+
+### PAD and GENERATOR
+
+![PAD and GENERATOR plates](docs/img/plates-pad-generator.png)
+
+| Label | Meaning |
+|---|---|
+| VOICES | number of voices, 1 to 8 |
+| POSITION | lowest note of the chord window, C2 to C5 |
+| TRIAD, 7TH, SUS2, SUS4, 6TH, 9TH | chord type (disabled when PAD FOLLOW is on) |
+| CLOSE, OPEN, WIDE | voicing spread |
+| SMOOTH | smooth voice leading (smallest movement between chords) |
+| INV AUTO / INV 0–3 | automatic or fixed inversion |
+| PAD FOLLOW | the generator chooses the chord types |
+| PROGRESSION STYLE | CLASSIC, POP, MODAL |
+| COMPLEXITY | 0 to 10: share of extended chords (sevenths, ninths, sus) |
+| TENSION | 0 to 10: amount of tension and dominants |
+| PHRASE | phrase length, 2 to 8 bars |
+| PHRASE ENDING | LOOP, AUTHENTIC (V–I), PLAGAL (IV–I), HALF CADENCE (ends on V) |
+
+MUTE, PORT/CH, VELOCITY, GATE and TEMPO act immediately. Everything else is a structural change that
+follows the APPLY CHANGES mode, and all parts switch in the same bar.
+
+Every control, the acceptance modes and the generator in detail: [docs/en/uzytkowanie.md](docs/en/uzytkowanie.md).
+
+## Troubleshooting
+
+- **No ports in `aconnect -l`:** is the app running, and does the header show `MIDI OUT` (not
+  `NO MIDI`)? Is the ALSA sequencer loaded (`ls /dev/snd/seq`)?
+- **Ports in `aconnect -l` but not in `pw-link -o`:** the ALSA to PipeWire bridge needs wireplumber:
+  `systemctl --user status wireplumber`.
+- **No sound:** check the connection (`aconnect -l`, `pw-link -l`), the synth's audio output and
+  channel, and the MUTE and VELOCITY settings.
+- **Timing feels loose through PipeWire:** latency grows with the quantum. Use a direct ALSA
+  connection or a smaller quantum: `pw-metadata -n settings 0 clock.force-quantum 256`.
+- **Hanging notes after a crash or `kill -9`:** press PANIC or start the app again (it sends All
+  Notes Off on start).
+- **Tiling window managers:** the panel scales and keeps its proportions; make the window floating
+  for the best size.
+
+## Known limitations
+
+- MIDI clock output is implemented in the engine but not yet available in the GUI (the empty strip at
+  the bottom is reserved for it).
+- The generator has the Classic, Pop and Modal styles with in-scale chords only; borrowed chords,
+  secondary dominants and Jazz/Blues styles are planned.
+- No real-time scheduling priority yet: under heavy CPU load timing can drift by a few milliseconds.
+
+
+## For developers
+
+A Cargo workspace with three crates:
+
+- `crates/core` (`impro-core`): pure music theory with no time or I/O. Scales, chords, the progression
+  generator, note rendering for Pad, Bass and Arp. It is deterministic and unit-tested.
+- `crates/midi`: a tick-grid engine and a real-time thread that is the sole owner of the MIDI ports
+  (ALSA-seq via `midir`), driven by commands over a channel.
+- `crates/app`: the `eframe`/`egui` panel, plan building from settings, change-acceptance modes,
+  UI translations (`crates/app/src/i18n.rs`).
+
+```
+cargo test --workspace
+cargo clippy --workspace --all-targets
+cargo fmt --all --check
+```
+
+How to contribute: [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+Improwizator is **dual licensed**:
+
+- **GNU GPL v3.0** ([LICENSE](LICENSE), `GPL-3.0-only`): free to use, modify and share, as long as
+  derivative works stay under the GPL with full source code. A hardware device or embedded product
+  built on this code must publish its complete firmware source and let users install modified
+  firmware (GPLv3 section 6), so closed or locked-down hardware is not allowed under the GPL.
+- **Commercial license**: for closed products, including hardware instruments with proprietary
+  firmware. See [COMMERCIAL.md](COMMERCIAL.md).
+
+Contributions are accepted under the [Contributor License Agreement](CLA.md), which keeps dual
+licensing possible.
+
+The GPL covers this code, not the idea: it does not stop anyone from building a similar instrument
+with code written from scratch.
+
