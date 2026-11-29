@@ -366,16 +366,16 @@ impl Default for PartsLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::i18n::Msg;
-    use crate::logic_parts::{
-        arp_pattern_label, arp_patterns, bass_notes_label, inversion_label, rate_label,
-        trigger_label, voicing_label, ARP_RATES, BASS_NOTE_SETS, BASS_RHYTHMS, INVERSIONS,
-        PAD_RHYTHMS,
-    };
     use crate::panel::{
         fit, short_chord_type_label, Layout, BASE_H, BASE_W, MAIN_W, MAIN_X, MIN_WINDOW,
     };
     use impro_core::{ChordType, Voicing};
+    use impro_model::i18n::Msg;
+    use impro_model::logic_parts::{
+        arp_pattern_label, arp_patterns, bass_notes_label, inversion_label, rate_label,
+        trigger_label, voicing_label, ARP_RATES, BASS_NOTE_SETS, BASS_RHYTHMS, INVERSIONS,
+        PAD_RHYTHMS,
+    };
 
     /// Every control of a plate with a name; the plate itself is not among them.
     fn controls<const N: usize>(f: &PlateFrame<N>, keys: &[(&'static str, R)]) -> Vec<(String, R)> {
@@ -684,8 +684,8 @@ mod tests {
 
     #[test]
     fn labels_fit_their_keys() {
-        for lang in [crate::i18n::Lang::Pl, crate::i18n::Lang::En] {
-            crate::i18n::set_lang(lang);
+        for lang in [impro_model::i18n::Lang::Pl, impro_model::i18n::Lang::En] {
+            impro_model::i18n::set_lang(lang);
             let l = PartsLayout::new();
             for (ty, key) in ChordType::ALL.iter().zip(&l.pad.types) {
                 let label = short_chord_type_label(*ty);
@@ -739,8 +739,8 @@ mod tests {
 
     #[test]
     fn arp_labels_fit_their_keys_and_the_knob_names_their_chips() {
-        for lang in [crate::i18n::Lang::Pl, crate::i18n::Lang::En] {
-            crate::i18n::set_lang(lang);
+        for lang in [impro_model::i18n::Lang::Pl, impro_model::i18n::Lang::En] {
+            impro_model::i18n::set_lang(lang);
             let l = PartsLayout::new();
             let patterns = arp_patterns();
             assert_eq!(patterns.len(), l.arp.patterns.len());
@@ -869,18 +869,18 @@ mod tests {
 
     #[test]
     fn generator_labels_fit_their_keys_and_the_knob_names_their_chips() {
-        for lang in [crate::i18n::Lang::Pl, crate::i18n::Lang::En] {
-            crate::i18n::set_lang(lang);
-            use crate::logic::{ENDINGS, STYLES};
+        for lang in [impro_model::i18n::Lang::Pl, impro_model::i18n::Lang::En] {
+            impro_model::i18n::set_lang(lang);
+            use impro_model::logic::{ENDINGS, STYLES};
             let g = PartsLayout::new().generator;
             assert_eq!(STYLES.len(), g.styles.len());
             for (style, key) in STYLES.iter().zip(&g.styles) {
-                let label = crate::logic::style_label(*style).to_uppercase();
+                let label = impro_model::logic::style_label(*style).to_uppercase();
                 assert!(fits(&label, ROW_LABEL_SIZE, key), "{label}");
             }
             assert_eq!(ENDINGS.len(), g.endings.len());
             for (ending, key) in ENDINGS.iter().zip(&g.endings) {
-                let label = crate::logic::ending_label(*ending).to_uppercase();
+                let label = impro_model::logic::ending_label(*ending).to_uppercase();
                 assert!(fits(&label, ROW_LABEL_SIZE, key), "{label}");
             }
             // the label sits right of the LED, so it has less room than a key without one

@@ -5,10 +5,12 @@
 
 use impro_core::{ChordType, Scale};
 
-use crate::accept::AcceptMode;
-use crate::i18n::Msg;
-use crate::logic::{chord_type_label, scale_label, style_label, ChordLabel, MAX_BARS, ROOT_NAMES};
-use crate::logic_parts::{arp_line, bass_line, pad_line, PartsView, Setup};
+use impro_model::accept::AcceptMode;
+use impro_model::i18n::Msg;
+use impro_model::logic::{
+    chord_type_label, scale_label, style_label, ChordLabel, MAX_BARS, ROOT_NAMES,
+};
+use impro_model::logic_parts::{arp_line, bass_line, pad_line, PartsView, Setup};
 
 /// Canvas of the horizontal device layout: part columns left and right of the main screen, the
 /// MIDI clock strip along the bottom.
@@ -656,7 +658,7 @@ mod tests {
 
     #[test]
     fn display_when_stopped_in_english() {
-        crate::i18n::set_lang(crate::i18n::Lang::En);
+        impro_model::i18n::set_lang(impro_model::i18n::Lang::En);
         let s = Setup::default();
         let none = PartsView::default();
         let t = display_text(&input(&s, &none, None));
@@ -743,7 +745,7 @@ mod tests {
 
     #[test]
     fn display_shows_the_notes_the_engine_plays_in_each_part() {
-        use crate::logic_parts::PartLine;
+        use impro_model::logic_parts::PartLine;
         use midi::{Rate, Rhythm, BASS_ROUTE, PAD_ROUTE};
         let s = Setup::default();
         let line = |notes: &[u8], route, rhythm| PartLine {

@@ -1,0 +1,278 @@
+//! Host-visible parameters of the plugin, generated from the `impro-plugin` parameter table.
+//!
+//! [`ImproParams`] implements nice-plug's [`Params`] by hand because the set of parameters is a
+//! table, not a struct with fields. Each table entry becomes one nice-plug parameter whose id is
+//! the table key (for example `pad.voices`), so ids stay stable across releases as long as the
+//! table keeps its keys.
+//!
+//! The full plugin state is saved in the host project as one persisted field holding the
+//! `impro-state v1` blob. On load the blob is parsed and its values are pushed into the
+//! host-visible parameters; the seed, which is not a parameter, is kept next to them.
+
+use impro_plugin::{ParamKind, ParamSource, ParamSpec, PluginState, PARAMS};
+use nice_plug::params::persist::{deserialize_field, serialize_field};
+use nice_plug::params::InternalParamMut;
+use nice_plug::prelude::*;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Key of the persisted field that holds the `impro-state` blob.
+pub const STATE_FIELD: &str = "impro-state";
+
+/// Gate parameters move in steps of 5% of a step (50 per mille); the table only clamps them.
+pub const GATE_STEP_PERMILLE: f64 = 50.0;
+
+/// `value` of parameter `spec` as the plugin uses it: gates snapped to [`GATE_STEP_PERMILLE`].
+pub fn snapped(spec: &ParamSpec, value: f64) -> f64 {
+    if spec.key.ends_with(".gate") && value.is_finite() {
+        (value / GATE_STEP_PERMILLE).round() * GATE_STEP_PERMILLE
+    } else {
+        value
+    }
+}
+
+/// One host parameter, in the nice-plug type that fits its kind.
+enum Slot {
+    Bool(BoolParam),
+    Int(IntParam),
+    Float(FloatParam),
+}
+
+impl Slot {
+    fn new(spec: &'static ParamSpec) -> Self {
+        let show = move |v: f64| spec.display(v);
+        match spec.kind {
+            ParamKind::Bool | ParamKind::Trigger => Slot::Bool(
+                BoolParam::new(spec.name, spec.default >= 0.5)
+                    .with_value_to_string(Arc::new(move |v| show(f64::from(u8::from(v)))))
+                    .with_string_to_value(Arc::new(parse_bool)),
+            ),
+            ParamKind::Int { min, max } => Slot::Int(
+                IntParam::new(
+                    spec.name,
+                    spec.default as i32,
+                    IntRange::Linear { min, max },
+                )
+                .with_value_to_string(Arc::new(move |v| show(f64::from(v)))),
+            ),
+            ParamKind::Enum { labels } => Slot::Int(
+                IntParam::new(
+                    spec.name,
+                    spec.default as i32,
+                    IntRange::Linear {
+                        min: 0,
+                        max: labels.len() as i32 - 1,
+                    },
+                )
+                .with_value_to_string(Arc::new(move |v| show(f64::from(v))))
+                .with_string_to_value(Arc::new(move |s| parse_label(labels, s))),
+            ),
+            ParamKind::Float { min, max, unit } => Slot::Float(
+                FloatParam::new(
+                    spec.name,
+                    spec.default as f32,
+                    FloatRange::Linear {
+                        min: min as f32,
+                        max: max as f32,
+                    },
+                )
+                .with_unit(spaced_unit(unit))
+                .with_value_to_string(Arc::new(|v| format!("{v:.1}"))),
+            ),
+        }
+    }
+
+    fn ptr(&self) -> ParamPtr {
+        match self {
+            Slot::Bool(p) => p.as_ptr(),
+            Slot::Int(p) => p.as_ptr(),
+            Slot::Float(p) => p.as_ptr(),
+        }
+    }
+
+    /// The value as the parameter table sees it (without host modulation).
+    fn plain(&self) -> f64 {
+        match self {
+            Slot::Bool(p) => f64::from(u8::from(p.unmodulated_plain_value())),
+            Slot::Int(p) => f64::from(p.unmodulated_plain_value()),
+            Slot::Float(p) => f64::from(p.unmodulated_plain_value()),
+        }
+    }
+
+    fn set_plain(&self, value: f64) {
+        // SAFETY: the setters only store into atomics and reset the (unused) smoother.
+        unsafe {
+            match self {
+                Slot::Bool(p) => {
+                    p._internal_set_plain_value(value >= 0.5);
+                }
+                Slot::Int(p) => {
+                    p._internal_set_plain_value(value.round() as i32);
+                }
+                Slot::Float(p) => {
+                    p._internal_set_plain_value(value as f32);
+                }
+            }
+        }
+    }
+}
+
+fn parse_bool(s: &str) -> Option<bool> {
+    match s.to_ascii_lowercase().as_str() {
+        "on" | "true" | "1" => Some(true),
+        "off" | "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_label(labels: &[&str], s: &str) -> Option<i32> {
+    labels
+        .iter()
+        .position(|l| l.eq_ignore_ascii_case(s))
+        .map(|i| i as i32)
+}
+
+/// `" BPM"`-style unit with the separating space nice-plug does not add; leaked once per distinct
+/// unit so it can be `'static`.
+fn spaced_unit(unit: &'static str) -> &'static str {
+    static CACHE: OnceLock<Mutex<HashMap<&'static str, &'static str>>> = OnceLock::new();
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
+    cache
+        .entry(unit)
+        .or_insert_with(|| Box::leak(format!(" {unit}").into_boxed_str()))
+}
+
+fn group_of(spec: &ParamSpec) -> &'static str {
+    match spec.id / 100 {
+        1 => "Harmony",
+        2 => "Pad",
+        3 => "Bass",
+        4 => "Arp",
+        _ => "Triggers",
+    }
+}
+
+/// All parameters of the plugin plus the seed, which only lives in the saved state.
+pub struct ImproParams {
+    slots: Vec<Slot>,
+    seed: AtomicU64,
+    /// Bumped before and after every [`ImproParams::apply_state`]: odd while a state is being
+    /// pushed, so a reader can tell a whole new state from single parameter edits.
+    generation: AtomicU64,
+}
+
+impl Default for ImproParams {
+    fn default() -> Self {
+        let state = PluginState::default();
+        Self {
+            slots: PARAMS.iter().map(Slot::new).collect(),
+            seed: AtomicU64::new(state.setup.params.seed),
+            generation: AtomicU64::new(0),
+        }
+    }
+}
+
+impl ImproParams {
+    /// The current parameter values and seed as a [`PluginState`].
+    pub fn snapshot(&self) -> PluginState {
+        let mut state = PluginState::default();
+        for (spec, slot) in PARAMS.iter().zip(&self.slots) {
+            spec.set(&mut state, snapped(spec, slot.plain()));
+        }
+        state.setup.params.seed = self.seed();
+        state
+    }
+
+    /// Pushes `state` into the host-visible parameters and the seed. Triggers are released.
+    pub fn apply_state(&self, state: &PluginState) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        for (spec, slot) in PARAMS.iter().zip(&self.slots) {
+            slot.set_plain(spec.get(state));
+        }
+        self.set_seed(state.setup.params.seed);
+        self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Counter of loaded states; odd while [`ImproParams::apply_state`] runs.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// Value of the parameter at `index` in [`PARAMS`], snapped like [`ImproParams::snapshot`].
+    pub fn value(&self, index: usize) -> f64 {
+        snapped(&PARAMS[index], self.slots[index].plain())
+    }
+
+    pub fn seed(&self) -> u64 {
+        self.seed.load(Ordering::Relaxed)
+    }
+
+    pub fn set_seed(&self, seed: u64) {
+        self.seed.store(seed, Ordering::Relaxed);
+    }
+
+    /// The parameter with this table key.
+    pub fn by_key(&self, key: &str) -> Option<ParamPtr> {
+        PARAMS
+            .iter()
+            .position(|s| s.key == key)
+            .map(|i| self.slots[i].ptr())
+    }
+}
+
+/// What the builder thread polls ([`impro_plugin::sync`]); triggers are read as plain values.
+impl ParamSource for ImproParams {
+    fn generation(&self) -> u64 {
+        ImproParams::generation(self)
+    }
+
+    fn value(&self, index: usize) -> f64 {
+        ImproParams::value(self, index)
+    }
+
+    fn seed(&self) -> u64 {
+        ImproParams::seed(self)
+    }
+
+    fn set_seed(&self, seed: u64) {
+        ImproParams::set_seed(self, seed)
+    }
+
+    fn snapshot(&self) -> PluginState {
+        ImproParams::snapshot(self)
+    }
+}
+
+// SAFETY: the slots are never moved or resized after construction, so the pointers handed to the
+// wrapper stay valid as long as this object (kept in an `Arc` by the plugin) lives.
+unsafe impl Params for ImproParams {
+    fn param_map(&self) -> Vec<(String, ParamPtr, String)> {
+        PARAMS
+            .iter()
+            .zip(&self.slots)
+            .map(|(spec, slot)| (spec.key.to_string(), slot.ptr(), group_of(spec).to_string()))
+            .collect()
+    }
+
+    fn serialize_fields(&self) -> BTreeMap<String, String> {
+        let mut fields = BTreeMap::new();
+        let blob = String::from_utf8_lossy(&self.snapshot().to_bytes()).into_owned();
+        if let Ok(json) = serialize_field(&blob) {
+            fields.insert(STATE_FIELD.to_string(), json);
+        }
+        fields
+    }
+
+    fn deserialize_fields(&self, serialized: &BTreeMap<String, String>) {
+        let Some(json) = serialized.get(STATE_FIELD) else {
+            return;
+        };
+        let Ok(blob) = deserialize_field::<String>(json) else {
+            return;
+        };
+        if let Ok(state) = PluginState::from_bytes(blob.as_bytes()) {
+            self.apply_state(&state);
+        }
+    }
+}

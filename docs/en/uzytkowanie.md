@@ -312,7 +312,181 @@ pw-metadata -n settings 0 clock.force-quantum 0     # back to the default
 - PANIC does not stop playback (the author's decision).
 - The Arp has no HOLD or position control; the Pad has no GATE control.
 
-## 9. Developer commands
+## 9. Plugins (VST3, CLAP, LV2)
+
+The plugins run the same generator and the same three parts as the app inside a DAW or plugin host.
+They output **MIDI only (no audio)**, have no GUI of their own (use the host's generic parameter
+panel) and follow the host's transport. Linux x86_64 only for now.
+
+### Formats and installation
+
+| Format | Bundle | Notes |
+|---|---|---|
+| VST3 | `Improwizator.vst3` | one build with CLAP |
+| CLAP | `Improwizator.clap` | the same `.so` file as inside the VST3 bundle |
+| LV2 | `improwizator.lv2` | URI `urn:improwizator:plugin`; Turtle files are generated from the parameter table |
+
+`scripts/plugin-install.sh` builds (release) and installs for the current user, without `sudo`:
+
+- LV2 to `${LV2_DIR:-~/.lv2}/improwizator.lv2`;
+- VST3 to `${VST3_DIR:-~/.vst3}/Improwizator.vst3`;
+- CLAP to `${CLAP_DIR:-~/.clap}/Improwizator.clap`.
+
+Running it again replaces the bundles. To only build the bundles: `scripts/bundle-vst3.sh`
+(`Improwizator.vst3` and `Improwizator.clap` in `target/bundled`). `crates/lv2/bundle.sh [--release] [OUT_DIR]` builds only the LV2 bundle (default `target/lv2`);
+test it with `LV2_PATH="<OUT_DIR>" jalv -n urn:improwizator:plugin`. To uninstall, remove
+`~/.lv2/improwizator.lv2`, `~/.vst3/Improwizator.vst3` and `~/.clap/Improwizator.clap`.
+
+**Instrument without audio.** The plugin has no audio ports. A host that does not load an instrument
+without an audio output needs the VST3 variant with a silent stereo output:
+`scripts/bundle-vst3.sh stereo-out` (the argument is the Cargo feature `stereo-out`), then copy
+`target/bundled/Improwizator.vst3` to `~/.vst3/` yourself.
+
+### Routing
+
+1. Create a MIDI track (or an instrument track, if your host requires it) and load Improwizator.
+2. Send the MIDI output of that track to instrument tracks or synths. Each part has its own channel:
+   Pad 1, Bass 2, Arp 3 by default (`Pad Channel`, `Bass Channel`, `Arp Channel`). The plugin has one MIDI output;
+   the output port of a part is not selectable, only the channel.
+3. Start playback in the host.
+
+### Transport behavior
+
+| Host event | Plugin |
+|---|---|
+| play | starts on the next bar boundary of the host (immediately when exactly on one); the progression position follows the host bar number, so it stays in phase with the host's bars |
+| stop | NOTE OFF for every sounding note and All Notes Off (CC 123) on the used channels, then silence |
+| loop, jump of the playhead | everything is silenced and the progression restarts on the next bar of the new position |
+| tempo change | taken from the host; takes effect from the next bar. `Tempo (when host has none)` is only the fallback when the host gives no tempo |
+| no transport information | the plugin does not play |
+
+A bar is always four quarter notes: in 3/4, 6/8 and other meters the plugin still uses four-quarter bars.
+Positions before the start of the song wait for it.
+
+### Applying changes
+
+Mute, velocity, gate, channel and the fallback tempo take effect at once. The rest are structural
+changes and follow `Apply Changes`, as in the app (section 4):
+
+- `From bar`: the change enters at the next bar;
+- `From sequence`: the new progression starts when the current one finishes its loop;
+- `From sequence + Apply` (default): changes wait until you fire the `Apply` trigger (in the host: set the
+  parameter from 0 to 1, or press its button). While the host is stopped, changes apply at once, so playback
+  starts with them.
+
+Triggers fire on the rising edge (the value crossing 0.5); holding the value high does not repeat them.
+`Randomize Seed` draws a new seed and regenerates the progression. The seed is not a host parameter; it is saved
+in the plugin state in the host project together with all parameters, so a saved project plays the same
+progression after reopening.
+
+### Parameters
+
+All 44 parameters; all are automatable. Names are shown by the host as below. The ID never changes
+between versions (it is stored in host projects); new parameters are only appended.
+"Per mille of a step" means that 1000 is a note as long as the step.
+
+**Harmony (1xx)**
+
+| ID | Parameter | Values | Default |
+|---|---|---|---|
+| 100 | Key | C, C#, D, D#, E, F, F#, G, G#, A, A#, B | C |
+| 101 | Scale | Major, Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian | Major |
+| 102 | Chords in Progression | 1 to 16 | 8 |
+| 103 | Bars per Chord | 1 bar, 2 bars, 4 bars | 1 bar |
+| 104 | Tempo (when host has none) | 20 to 400 BPM | 120 BPM |
+| 105 | Progression Style | Classic, Pop, Modal | Pop |
+| 106 | Complexity | 0 to 10 | 3 |
+| 107 | Tension | 0 to 10 | 5 |
+| 108 | Phrase Length (bars) | 2 to 8 | 4 |
+| 109 | Phrase Ending | Loop, Authentic, Plagal, Half | Loop |
+| 110 | Apply Changes | From bar, From sequence, From sequence + Apply | From sequence + Apply |
+
+**Pad (2xx)**
+
+| ID | Parameter | Values | Default |
+|---|---|---|---|
+| 200 | Pad Mute | Off, On | Off |
+| 201 | Pad Velocity | 1 to 127 | 85 |
+| 202 | Pad Channel | 1 to 16 | 1 |
+| 203 | Pad Rhythm | Hold, 1 bar, 1/2, 1/4, 1/8 | 1 bar |
+| 204 | Pad Voices | 1 to 8 | 4 |
+| 205 | Pad Position | MIDI note 36 to 72 | 55 |
+| 206 | Pad Spread | Close, Open, Wide | Close |
+| 207 | Pad Smooth | Off, On | On |
+| 208 | Pad Inversion | Auto, Root, 1st, 2nd, 3rd | Auto |
+| 209 | Pad Chord Type | Triad, Seventh, Sus2, Sus4, Sixth, Ninth | Seventh |
+| 210 | Pad Follow Generator | Off, On | On |
+
+**Bass (3xx)**
+
+| ID | Parameter | Values | Default |
+|---|---|---|---|
+| 300 | Bass Mute | Off, On | Off |
+| 301 | Bass Velocity | 1 to 127 | 100 |
+| 302 | Bass Gate (per mille of a step) | 50 to 950 | 600 |
+| 303 | Bass Channel | 1 to 16 | 2 |
+| 304 | Bass Octave | 0 to 4 | 2 |
+| 305 | Bass Rhythm | Hold, 1 bar, 1/2, 1/4, 1/8, 1/16, 1/8T, 1/16T | 1/8 |
+| 306 | Bass Accent | Off, On | On |
+| 307 | Bass Root | Key, Chord | Key |
+| 308 | Bass Notes | 1, 1+8, 1+5, 1+5+8 | 1 |
+
+**Arp (4xx)**
+
+| ID | Parameter | Values | Default |
+|---|---|---|---|
+| 400 | Arp Mute | Off, On | Off |
+| 401 | Arp Velocity | 1 to 127 | 90 |
+| 402 | Arp Gate (per mille of a step) | 50 to 950 | 500 |
+| 403 | Arp Channel | 1 to 16 | 3 |
+| 404 | Arp Octaves | 1 to 4 | 2 |
+| 405 | Arp Rate | 1/8, 1/16, 1/8T, 1/16T | 1/16 |
+| 406 | Arp Pattern | Up, Down, Up-Down, Random, As chord, 1-3-2-4 | Up |
+| 407 | Arp Position | MIDI note 36 to 96 | 60 |
+| 408 | Arp Accent | Off, On | On |
+| 409 | Arp Continuous | Off, On | Off |
+| 410 | Arp Ratchet | 1 to 4 | 1 |
+
+**Triggers (9xx)**
+
+| ID | Parameter | Values | Default |
+|---|---|---|---|
+| 900 | Randomize Seed | trigger | - |
+| 901 | Apply | trigger | - |
+
+Notes:
+
+- `Pad Position`, `Arp Position`: the position of the part on the keyboard as a MIDI note number (60 = middle C).
+- `Pad Follow Generator` and the chord type, voices, spread, smooth, inversion and rhythm parameters work as the
+  PAD plate in section 3; BASS and ARP parameters match their plates.
+- `Bass Root`: `Key` plays the root of the key, `Chord` the root of the current chord.
+- `Arp Continuous`: when on, the pattern is not restarted at each chord.
+
+### Verify in your host
+
+Tested so far: **Ardour 9.8 (VST3)**: MIDI out on channels 1, 2 and 3, aligned to bars; on stop Ardour sends All
+Notes Off itself. **Not verified:** Reaper, Bitwig, Carla; in Qtractor the plugin loads, but no MIDI was observed
+in a quick test. A checklist for your host:
+
+1. The plugin appears after a rescan and loads without errors; the generic panel shows 44 parameters.
+2. Playing: notes come out of the MIDI output (use a MIDI monitor or a synth) on channels 1, 2 and 3.
+3. The first chord starts exactly on a bar of the host, also when you start from the middle of a bar.
+4. Stop: notes stop at once and nothing hangs.
+5. Loop or move the playhead: the progression restarts on a bar, without hanging notes.
+6. Change the host tempo: the parts follow it.
+7. `Apply Changes` = `From sequence + Apply`: a changed `Key` waits until `Apply` fires.
+8. Save and reopen the project: the settings and the same progression come back.
+
+### Limitations
+
+- Linux x86_64; no GUI of its own; no audio.
+- Only the Ardour result above has been verified; see the checklist.
+- 4/4 bars assumed; tempo and position come from the host only as far as it provides them.
+- The same dual license as the app (GPL-3.0-only or a commercial license, see `COMMERCIAL.md`).
+
+*VST is a registered trademark of Steinberg Media Technologies GmbH.*
+
+## 10. Developer commands
 
 ```
 cargo build --release -p app

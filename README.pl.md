@@ -32,6 +32,7 @@ podąża za bieżącym akordem, więc wszystko zostaje w tonacji.
   wysyłają All Notes Off.
 - Interfejs po polsku i angielsku, przełączany w trakcie gry; motyw ciemny i jasny.
 - Wątek MIDI czasu rzeczywistego niezależny od GUI.
+- **Wtyczki** (VST3, CLAP i LV2): ten sam generator w Twoim DAW, zsynchronizowany z jego transportem.
 
 ## Instalacja
 
@@ -182,6 +183,77 @@ wchodzi według trybu AKCEPTACJA ZMIAN, i to we wszystkich częściach w tym sam
 
 Pełny opis każdej kontrolki, trybów akceptacji i generatora: [docs/uzytkowanie.md](docs/uzytkowanie.md).
 
+## Wtyczki (VST3, CLAP, LV2)
+
+Poza samodzielną aplikacją Improwizator jest dostępny jako **wtyczka MIDI** dla DAW i hostów
+wtyczek: **VST3** i **CLAP** (jeden build, dwa pakiety: `Improwizator.vst3` i `Improwizator.clap`)
+oraz **LV2** (`improwizator.lv2`, URI `urn:improwizator:plugin`). Na razie tylko Linux x86_64.
+
+Wtyczka generuje tę samą progresję i gra te same trzy części, ale **wysyła wyłącznie MIDI, bez
+dźwięku**. Nie ma własnego GUI: używaj ogólnego panelu parametrów hosta (44 parametry, wszystkie
+automatyzowalne). Cały stan, razem z ziarnem, zapisuje się w projekcie hosta.
+
+### Instalacja
+
+Budowanie ze źródeł (Rust stable, `python3`), bez `sudo`:
+
+```
+scripts/plugin-install.sh
+```
+
+Skrypt instaluje `~/.lv2/improwizator.lv2`, `~/.vst3/Improwizator.vst3` i `~/.clap/Improwizator.clap`;
+katalogi docelowe zmienisz przez `LV2_DIR`, `VST3_DIR` i `CLAP_DIR`. Odinstalowanie to
+usunięcie tych katalogów lub plików. Potem przeskanuj wtyczki w hoście.
+
+### Routing
+
+1. Utwórz **ścieżkę MIDI** i załaduj na niej Improwizatora (w hostach, które pokazują tylko
+   instrumenty, wybierz go z instrumentów).
+2. Skieruj wyjście MIDI tej ścieżki do ścieżek instrumentów lub syntezatorów, po jednym na kanał:
+   Pad na kanale 1, Bass na 2, Arp na 3 (kanały są parametrami, `Pad Channel` itd.).
+3. Uruchom odtwarzanie w hoście.
+
+Niektóre hosty nie ładują instrumentu bez wyjścia audio. Dla VST3 jest wariant z cichym wyjściem
+stereo: `scripts/bundle-vst3.sh stereo-out`, a potem skopiuj `target/bundled/Improwizator.vst3` do
+`~/.vst3/` ręcznie (`scripts/plugin-install.sh` buduje wariant domyślny).
+
+### Transport
+
+- Wtyczka gra **tylko wtedy, gdy gra host**. Startuje na najbliższej granicy taktu hosta, a pozycja
+  w progresji podąża za numerem taktu hosta.
+- Stop wysyła All Notes Off. Pętla lub skok kursora restartuje progresję na początku taktu.
+- Tempo pochodzi z hosta; `Tempo (when host has none)` działa tylko wtedy, gdy host go nie podaje.
+- Zakładany jest takt 4/4; w innych metrach takt to cztery ćwierćnuty.
+- Zmiany strukturalne (tonacja, skala, styl, ...) wchodzą wg `Apply Changes`: `From bar`,
+  `From sequence` albo `From sequence + Apply`. W ostatnim trybie zmiany czekają na wyzwalacz `Apply`.
+  `Randomize Seed` losuje nowe ziarno i nową progresję. Mute, velocity, gate, kanał i tempo
+  zapasowe działają od razu.
+
+### Parametry
+
+| Grupa | Przykłady |
+|---|---|
+| Harmony (1xx) | `Key`, `Scale`, `Chords in Progression`, `Progression Style`, `Complexity`, `Tension`, `Apply Changes` |
+| Pad (2xx) | `Pad Mute`, `Pad Velocity`, `Pad Channel`, `Pad Rhythm`, `Pad Voices`, `Pad Chord Type` |
+| Bass (3xx) | `Bass Gate`, `Bass Octave`, `Bass Rhythm`, `Bass Root`, `Bass Notes` |
+| Arp (4xx) | `Arp Rate`, `Arp Pattern`, `Arp Octaves`, `Arp Ratchet`, `Arp Continuous` |
+| Wyzwalacze (9xx) | `Randomize Seed`, `Apply` |
+
+Nazwy parametrów są takie, jak pokazuje host (po angielsku). Pełna lista z zakresami i wartościami
+domyślnymi: [docs/uzytkowanie.md](docs/uzytkowanie.md#9-wtyczki-vst3-clap-lv2).
+
+### Ograniczenia
+
+- Tylko Linux x86_64; brak własnego GUI (panel parametrów hosta), brak wyjścia audio.
+- Sprawdzone dotąd w Ardour 9.8 (VST3). Pozostałe hosty (Reaper, Bitwig, Qtractor, Carla) nie są
+  zweryfikowane; w krótkim teście Qtractor załadował wtyczkę, ale nie zaobserwowano MIDI. Lista
+  kontrolna dla własnego hosta jest w instrukcji.
+- Port wyjściowy części nie jest wybieralny: jest jedno wyjście MIDI, części rozróżnia kanał.
+- Licencja wtyczek jest taka sama jak aplikacji (zob. [Licencja](#licencja)).
+
+*VST jest zastrzeżonym znakiem towarowym firmy Steinberg Media Technologies GmbH.*
+(VST is a registered trademark of Steinberg Media Technologies GmbH.)
+
 ## Rozwiązywanie problemów
 
 - **Brak portów w `aconnect -l`:** czy aplikacja działa i czy w nagłówku jest `MIDI OUT` (nie
@@ -215,6 +287,7 @@ Workspace Cargo z trzema crate'ami:
   (ALSA-seq przez `midir`), sterowany komendami przez kanał.
 - `crates/app`: panel `eframe`/`egui`, budowa planu z ustawień, tryby akceptacji zmian, tłumaczenia
   interfejsu.
+- `crates/plugin`, `crates/vst3`, `crates/lv2`: rdzeń wtyczek (parametry, synchronizacja z transportem, stan) oraz powłoki VST3/CLAP i LV2; zob. [rozdział o wtyczkach](docs/uzytkowanie.md#9-wtyczki-vst3-clap-lv2).
 
 ```
 cargo test --workspace

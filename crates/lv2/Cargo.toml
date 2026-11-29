@@ -1,0 +1,22 @@
+[package]
+name = "impro-lv2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Improwizator as an LV2 plugin: control ports generated from the parameter table, host transport in, MIDI out, state save/restore."
+publish = false
+
+[lib]
+name = "impro_lv2"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "gen-ttl"
+path = "src/bin/gen-ttl.rs"
+
+[dependencies]
+impro-plugin = { path = "../plugin" }
+
+[dev-dependencies]
+libc = "0.2"

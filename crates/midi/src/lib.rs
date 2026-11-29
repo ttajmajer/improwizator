@@ -9,46 +9,27 @@ use std::sync::{Arc, Mutex};
 use midir::os::unix::VirtualOutput;
 use midir::{MidiOutput, MidiOutputConnection};
 
-mod arp_grid;
-mod clock;
-mod engine;
 #[cfg(test)]
-mod engine_arp_tests;
-#[cfg(test)]
-mod engine_gate_tests;
-#[cfg(test)]
-mod engine_parts_tests;
+mod engine_outputs_tests;
 #[cfg(test)]
 mod engine_prop_tests;
-#[cfg(test)]
-mod engine_sync_tests;
-mod grid;
 mod outputs;
-mod parts;
 mod scheduler;
-mod sync;
 
-pub use arp_grid::{arp_bar_events, MAX_RATCHET};
-pub use clock::{Clock, MonotonicClock, VirtualClock};
-pub use engine::{
-    bar_duration, Action, ApplyAt, Cmd, Config, Engine, State, Timed, BEATS_PER_BAR, CHANNEL,
-    MAX_BPM, MIN_BPM,
-};
-pub use grid::{
-    bar_events, gate_ticks, tick_time, Accent, GridEvent, GridKind, Rate, Rhythm, ACCENT_BOOST,
-    TICKS_PER_BAR, TICKS_PER_BEAT,
+pub use impro_engine::{
+    arp_bar_events, bar_duration, bar_events, gate_ticks, pulse_time, tick_time, validate_routes,
+    Accent, Action, ApplyAt, ChordBars, Clock, Cmd, Config, Engine, GridEvent, GridKind,
+    MonotonicClock, PartId, PartNotes, PartSpec, PartStatus, PartsState, PortId, PortSet,
+    Progression, Rate, Rhythm, Route, RouteError, State, SyncConfig, SyncState, Timed,
+    VirtualClock, ACCENT_BOOST, ARP_ROUTE, BASS_ROUTE, BEATS_PER_BAR, CHANNEL, MAX_BPM,
+    MAX_RATCHET, MIDI_CLOCK, MIDI_START, MIDI_STOP, MIN_BPM, PAD_ROUTE, PPQN, PULSES_PER_BAR,
+    SYNC_PORT, TICKS_PER_BAR, TICKS_PER_BEAT, TICKS_PER_PULSE,
 };
 pub use outputs::{
-    validate_routes, Outputs, PortId, Route, RouteError, ARP_CLIENT, ARP_PORT_NAME, ARP_ROUTE,
-    BASS_CLIENT, BASS_PORT_NAME, BASS_ROUTE, PAD_CLIENT, PAD_PORT_NAME, PAD_ROUTE, SYNC_CLIENT,
-    SYNC_PORT_NAME,
+    Outputs, ARP_CLIENT, ARP_PORT_NAME, BASS_CLIENT, BASS_PORT_NAME, PAD_CLIENT, PAD_PORT_NAME,
+    SYNC_CLIENT, SYNC_PORT_NAME,
 };
-pub use parts::{ChordBars, PartId, PartNotes, PartSpec, PartStatus, PartsState, Progression};
 pub use scheduler::{RtStatus, Scheduler, SpawnOptions};
-pub use sync::{
-    pulse_time, PortSet, SyncConfig, SyncState, MIDI_CLOCK, MIDI_START, MIDI_STOP, PPQN,
-    PULSES_PER_BAR, SYNC_PORT, TICKS_PER_PULSE,
-};
 
 pub const CC_ALL_NOTES_OFF: u8 = 123;
 

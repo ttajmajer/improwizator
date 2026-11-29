@@ -9,5 +9,9 @@ publish = false
 
 [dependencies]
 impro-core = { path = "../core" }
+impro-model = { path = "../model" }
 midi = { path = "../midi" }
 eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+
+[dev-dependencies]
+impro-model = { path = "../model", features = ["test-pl"] }

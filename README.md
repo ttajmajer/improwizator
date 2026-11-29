@@ -35,6 +35,7 @@ part follows the current chord, so everything stays in key.
   app all send All Notes Off.
 - English and Polish interface, switchable live; dark and light themes.
 - A real-time MIDI thread that is independent of the GUI.
+- **Plugins** (VST3, CLAP and LV2): the same generator inside your DAW, synced to its transport.
 
 ## Installation
 
@@ -187,6 +188,76 @@ follows the APPLY CHANGES mode, and all parts switch in the same bar.
 
 Every control, the acceptance modes and the generator in detail: [docs/en/uzytkowanie.md](docs/en/uzytkowanie.md).
 
+## Plugins (VST3, CLAP, LV2)
+
+Besides the standalone app, Improwizator is available as a **MIDI plugin** for DAWs and plugin
+hosts: **VST3** and **CLAP** (one build, two bundles: `Improwizator.vst3` and `Improwizator.clap`)
+and **LV2** (`improwizator.lv2`, URI `urn:improwizator:plugin`). Currently Linux x86_64 only.
+
+The plugin generates the same progression and plays the same three parts, but it **outputs MIDI
+only, no audio**. It has no GUI of its own: use the host's generic parameter panel (44 parameters,
+all automatable). The whole state, including the seed, is saved in the host project.
+
+### Install
+
+Build from source (Rust stable, `python3`), no `sudo` needed:
+
+```
+scripts/plugin-install.sh
+```
+
+This installs `~/.lv2/improwizator.lv2`, `~/.vst3/Improwizator.vst3` and `~/.clap/Improwizator.clap`;
+override the target directories with `LV2_DIR`, `VST3_DIR` and `CLAP_DIR`. To uninstall,
+delete those directories or files. Then rescan plugins in your host.
+
+### Routing
+
+1. Create a **MIDI track** and load Improwizator on it (in hosts that only list instruments, pick
+   it from the instruments).
+2. Route the MIDI output of that track to your instrument tracks or synths, one per channel:
+   Pad on channel 1, Bass on 2, Arp on 3 (the channels are parameters, `Pad Channel` and so on).
+3. Press play in the host.
+
+Some hosts refuse to load an instrument without an audio output. For VST3 there is a build with a
+silent stereo output: `scripts/bundle-vst3.sh stereo-out`, then copy
+`target/bundled/Improwizator.vst3` to `~/.vst3/` yourself (`scripts/plugin-install.sh` builds the
+default variant).
+
+### Transport
+
+- The plugin plays **only while the host plays**. It starts on the next bar boundary of the host,
+  and the progression position follows the host's bar number.
+- Stop sends All Notes Off. A loop or a jump of the playhead restarts the progression on a bar.
+- The tempo comes from the host; `Tempo (when host has none)` is used only when the host gives none.
+- Bars are assumed to be 4/4; in other meters a bar is four quarter notes.
+- Structural changes (key, scale, style, ...) enter according to `Apply Changes`: `From bar`,
+  `From sequence` or `From sequence + Apply`. In the last mode, changes wait for the `Apply` trigger.
+  `Randomize Seed` draws a new seed and a new progression. Mute, velocity, gate, channel and
+  fallback tempo take effect at once.
+
+### Parameters
+
+| Group | Examples |
+|---|---|
+| Harmony (1xx) | `Key`, `Scale`, `Chords in Progression`, `Progression Style`, `Complexity`, `Tension`, `Apply Changes` |
+| Pad (2xx) | `Pad Mute`, `Pad Velocity`, `Pad Channel`, `Pad Rhythm`, `Pad Voices`, `Pad Chord Type` |
+| Bass (3xx) | `Bass Gate`, `Bass Octave`, `Bass Rhythm`, `Bass Root`, `Bass Notes` |
+| Arp (4xx) | `Arp Rate`, `Arp Pattern`, `Arp Octaves`, `Arp Ratchet`, `Arp Continuous` |
+| Triggers (9xx) | `Randomize Seed`, `Apply` |
+
+The full list with ranges and defaults: [docs/en/uzytkowanie.md](docs/en/uzytkowanie.md#9-plugins-vst3-clap-lv2).
+
+### Limitations
+
+- Linux x86_64 only; no custom GUI (the host's parameter panel), no audio output.
+- Tested so far in Ardour 9.8 (VST3). Other hosts (Reaper, Bitwig, Qtractor, Carla) are not verified;
+  in a quick test Qtractor loaded the plugin but no MIDI was observed. A checklist for your own
+  host is in the guide.
+- The output port of each part is not selectable: there is one MIDI output, parts are told apart by channel.
+- The plugin licensing is the same as the app's (see [License](#license)).
+
+*VST is a registered trademark of Steinberg Media Technologies GmbH.*
+
 ## Troubleshooting
 
 - **No ports in `aconnect -l`:** is the app running, and does the header show `MIDI OUT` (not
@@ -221,6 +292,7 @@ A Cargo workspace with three crates:
   (ALSA-seq via `midir`), driven by commands over a channel.
 - `crates/app`: the `eframe`/`egui` panel, plan building from settings, change-acceptance modes,
   UI translations (`crates/app/src/i18n.rs`).
+- `crates/plugin`, `crates/vst3`, `crates/lv2`: the plugin core (parameters, transport sync, state) and the VST3/CLAP and LV2 shells; see the [plugin chapter](docs/en/uzytkowanie.md#9-plugins-vst3-clap-lv2).
 
 ```
 cargo test --workspace

@@ -309,7 +309,181 @@ pw-metadata -n settings 0 clock.force-quantum 0     # powrót do domyślnego
 - PANIC nie zatrzymuje odtwarzania (decyzja autora).
 - Arp nie ma HOLD ani kontrolki pozycji; Pad nie ma kontrolki GATE.
 
-## 9. Komendy dewelopera
+## 9. Wtyczki (VST3, CLAP, LV2)
+
+Wtyczki uruchamiają ten sam generator i te same trzy części co aplikacja, wewnątrz DAW lub hosta wtyczek.
+Wysyłają **wyłącznie MIDI (bez dźwięku)**, nie mają własnego GUI (użyj ogólnego panelu parametrów hosta)
+i podążają za transportem hosta. Na razie tylko Linux x86_64.
+
+### Formaty i instalacja
+
+| Format | Pakiet | Uwagi |
+|---|---|---|
+| VST3 | `Improwizator.vst3` | jeden build z CLAP |
+| CLAP | `Improwizator.clap` | ten sam plik `.so`, co w pakiecie VST3 |
+| LV2 | `improwizator.lv2` | URI `urn:improwizator:plugin`; pliki Turtle są generowane z tabeli parametrów |
+
+`scripts/plugin-install.sh` buduje (release) i instaluje dla bieżącego użytkownika, bez `sudo`:
+
+- LV2 do `${LV2_DIR:-~/.lv2}/improwizator.lv2`;
+- VST3 do `${VST3_DIR:-~/.vst3}/Improwizator.vst3`;
+- CLAP do `${CLAP_DIR:-~/.clap}/Improwizator.clap`.
+
+Ponowne uruchomienie podmienia pakiety. Same pakiety bez instalacji: `scripts/bundle-vst3.sh`
+(`Improwizator.vst3` i `Improwizator.clap` w `target/bundled`). `crates/lv2/bundle.sh [--release] [KATALOG]` buduje tylko pakiet LV2 (domyślnie `target/lv2`);
+sprawdzisz go przez `LV2_PATH="<KATALOG>" jalv -n urn:improwizator:plugin`. Odinstalowanie: usuń
+`~/.lv2/improwizator.lv2`, `~/.vst3/Improwizator.vst3` i `~/.clap/Improwizator.clap`.
+
+**Instrument bez audio.** Wtyczka nie ma portów audio. Host, który nie ładuje instrumentu bez wyjścia audio,
+wymaga wariantu VST3 z cichym wyjściem stereo: `scripts/bundle-vst3.sh stereo-out` (argument to cecha Cargo
+`stereo-out`), a potem ręcznie skopiuj `target/bundled/Improwizator.vst3` do `~/.vst3/`.
+
+### Routing
+
+1. Utwórz ścieżkę MIDI (albo ścieżkę instrumentu, jeśli host tego wymaga) i załaduj Improwizatora.
+2. Skieruj wyjście MIDI tej ścieżki do ścieżek instrumentów lub syntezatorów. Każda część ma własny kanał:
+   domyślnie Pad 1, Bass 2, Arp 3 (`Pad Channel`, `Bass Channel`, `Arp Channel`). Wtyczka ma jedno wyjście MIDI;
+   port wyjściowy części nie jest wybieralny, tylko kanał.
+3. Uruchom odtwarzanie w hoście.
+
+### Zachowanie wobec transportu
+
+| Zdarzenie hosta | Wtyczka |
+|---|---|
+| play | startuje na najbliższej granicy taktu hosta (od razu, gdy jest dokładnie na niej); pozycja w progresji podąża za numerem taktu hosta, więc zostaje w fazie z taktami hosta |
+| stop | NOTE OFF dla każdej brzmiącej nuty i All Notes Off (CC 123) na używanych kanałach, potem cisza |
+| pętla, skok kursora | wszystko jest wyciszane, a progresja startuje od nowa na najbliższym takcie nowej pozycji |
+| zmiana tempa | pobierane z hosta; działa od następnego taktu. `Tempo (when host has none)` to tylko zapas, gdy host nie podaje tempa |
+| brak informacji o transporcie | wtyczka nie gra |
+
+Takt to zawsze cztery ćwierćnuty: w 3/4, 6/8 i innych metrach wtyczka też używa taktów po cztery ćwierćnuty.
+Pozycje sprzed początku utworu czekają na jego początek.
+
+### Stosowanie zmian
+
+Mute, velocity, gate, kanał i tempo zapasowe działają od razu. Reszta to zmiany strukturalne i podlega
+`Apply Changes`, tak jak w aplikacji (rozdział 4):
+
+- `From bar`: zmiana wchodzi od następnego taktu;
+- `From sequence`: nowa progresja startuje, gdy bieżąca skończy pętlę;
+- `From sequence + Apply` (domyślnie): zmiany czekają, aż wyzwolisz `Apply` (w hoście: ustaw parametr z 0 na 1
+  albo naciśnij jego przycisk). Gdy host jest zatrzymany, zmiany stosują się od razu, więc odtwarzanie startuje
+  z nimi.
+
+Wyzwalacze działają na zboczu narastającym (wartość przekracza 0,5); trzymanie wysokiej wartości ich nie powtarza.
+`Randomize Seed` losuje nowe ziarno i generuje progresję od nowa. Ziarno nie jest parametrem hosta; zapisuje się
+w stanie wtyczki w projekcie hosta razem ze wszystkimi parametrami, więc zapisany projekt po otwarciu gra tę samą
+progresję.
+
+### Parametry
+
+Wszystkie 44 parametry, wszystkie automatyzowalne. Nazwy host pokazuje tak, jak w tabeli (po angielsku). ID
+nie zmienia się między wersjami (jest zapisane w projektach hosta); nowe parametry tylko się dopisuje.
+„Promil kroku” oznacza, że 1000 to nuta długa jak krok.
+
+**Harmonia (1xx)**
+
+| ID | Parametr | Wartości | Domyślnie |
+|---|---|---|---|
+| 100 | Key | C, C#, D, D#, E, F, F#, G, G#, A, A#, B | C |
+| 101 | Scale | Major, Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian | Major |
+| 102 | Chords in Progression | 1 to 16 | 8 |
+| 103 | Bars per Chord | 1 bar, 2 bars, 4 bars | 1 bar |
+| 104 | Tempo (when host has none) | 20 to 400 BPM | 120 BPM |
+| 105 | Progression Style | Classic, Pop, Modal | Pop |
+| 106 | Complexity | 0 to 10 | 3 |
+| 107 | Tension | 0 to 10 | 5 |
+| 108 | Phrase Length (bars) | 2 to 8 | 4 |
+| 109 | Phrase Ending | Loop, Authentic, Plagal, Half | Loop |
+| 110 | Apply Changes | From bar, From sequence, From sequence + Apply | From sequence + Apply |
+
+**Pad (2xx)**
+
+| ID | Parametr | Wartości | Domyślnie |
+|---|---|---|---|
+| 200 | Pad Mute | Off, On | Off |
+| 201 | Pad Velocity | 1 to 127 | 85 |
+| 202 | Pad Channel | 1 to 16 | 1 |
+| 203 | Pad Rhythm | Hold, 1 bar, 1/2, 1/4, 1/8 | 1 bar |
+| 204 | Pad Voices | 1 to 8 | 4 |
+| 205 | Pad Position | MIDI note 36 to 72 | 55 |
+| 206 | Pad Spread | Close, Open, Wide | Close |
+| 207 | Pad Smooth | Off, On | On |
+| 208 | Pad Inversion | Auto, Root, 1st, 2nd, 3rd | Auto |
+| 209 | Pad Chord Type | Triad, Seventh, Sus2, Sus4, Sixth, Ninth | Seventh |
+| 210 | Pad Follow Generator | Off, On | On |
+
+**Bass (3xx)**
+
+| ID | Parametr | Wartości | Domyślnie |
+|---|---|---|---|
+| 300 | Bass Mute | Off, On | Off |
+| 301 | Bass Velocity | 1 to 127 | 100 |
+| 302 | Bass Gate (per mille of a step) | 50 to 950 | 600 |
+| 303 | Bass Channel | 1 to 16 | 2 |
+| 304 | Bass Octave | 0 to 4 | 2 |
+| 305 | Bass Rhythm | Hold, 1 bar, 1/2, 1/4, 1/8, 1/16, 1/8T, 1/16T | 1/8 |
+| 306 | Bass Accent | Off, On | On |
+| 307 | Bass Root | Key, Chord | Key |
+| 308 | Bass Notes | 1, 1+8, 1+5, 1+5+8 | 1 |
+
+**Arp (4xx)**
+
+| ID | Parametr | Wartości | Domyślnie |
+|---|---|---|---|
+| 400 | Arp Mute | Off, On | Off |
+| 401 | Arp Velocity | 1 to 127 | 90 |
+| 402 | Arp Gate (per mille of a step) | 50 to 950 | 500 |
+| 403 | Arp Channel | 1 to 16 | 3 |
+| 404 | Arp Octaves | 1 to 4 | 2 |
+| 405 | Arp Rate | 1/8, 1/16, 1/8T, 1/16T | 1/16 |
+| 406 | Arp Pattern | Up, Down, Up-Down, Random, As chord, 1-3-2-4 | Up |
+| 407 | Arp Position | MIDI note 36 to 96 | 60 |
+| 408 | Arp Accent | Off, On | On |
+| 409 | Arp Continuous | Off, On | Off |
+| 410 | Arp Ratchet | 1 to 4 | 1 |
+
+**Wyzwalacze (9xx)**
+
+| ID | Parametr | Wartości | Domyślnie |
+|---|---|---|---|
+| 900 | Randomize Seed | trigger | - |
+| 901 | Apply | trigger | - |
+
+Uwagi:
+
+- `Pad Position`, `Arp Position`: położenie części na klawiaturze jako numer nuty MIDI (60 = środkowe C).
+- `Pad Follow Generator` oraz typ akordu, głosy, rozstaw, smooth, inwersja i rytm działają jak na płycie PAD
+  (rozdział 3); parametry BASS i ARP odpowiadają ich płytom.
+- `Bass Root`: `Key` gra prymę tonacji, `Chord` prymę bieżącego akordu.
+- `Arp Continuous`: po włączeniu wzorzec nie startuje od nowa przy każdym akordzie.
+
+### Sprawdź w swoim hoście
+
+Dotąd przetestowano: **Ardour 9.8 (VST3)**: wyjście MIDI na kanałach 1, 2 i 3, zgodnie z taktami; po stopie
+Ardour sam wysyła All Notes Off. **Niesprawdzone:** Reaper, Bitwig, Carla; w Qtractorze wtyczka się ładuje, ale
+w krótkim teście nie zaobserwowano MIDI. Lista kontrolna dla Twojego hosta:
+
+1. Wtyczka pojawia się po przeskanowaniu i ładuje bez błędów; ogólny panel pokazuje 44 parametry.
+2. Odtwarzanie: z wyjścia MIDI płyną nuty (użyj monitora MIDI lub syntezatora) na kanałach 1, 2 i 3.
+3. Pierwszy akord startuje dokładnie na takcie hosta, także gdy zaczynasz od środka taktu.
+4. Stop: nuty milkną od razu i nic nie wisi.
+5. Pętla lub przesunięcie kursora: progresja startuje od nowa na takcie, bez wiszących nut.
+6. Zmień tempo hosta: części za nim podążają.
+7. `Apply Changes` = `From sequence + Apply`: zmieniony `Key` czeka na wyzwolenie `Apply`.
+8. Zapisz i otwórz projekt ponownie: ustawienia i ta sama progresja wracają.
+
+### Ograniczenia
+
+- Linux x86_64; brak własnego GUI; brak audio.
+- Zweryfikowany jest tylko wynik Ardour podany wyżej; zob. lista kontrolna.
+- Zakładane takty 4/4; tempo i pozycja pochodzą z hosta tylko w zakresie, w jakim je podaje.
+- Ta sama podwójna licencja co aplikacja (GPL-3.0-only albo licencja komercyjna, zob. `COMMERCIAL.md`).
+
+VST jest zastrzeżonym znakiem towarowym firmy Steinberg Media Technologies GmbH.
+(VST is a registered trademark of Steinberg Media Technologies GmbH.)
+
+## 10. Komendy dewelopera
 
 ```
 cargo build --release -p app

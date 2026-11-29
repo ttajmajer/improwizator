@@ -1,0 +1,13 @@
+[package]
+name = "impro-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Format-independent Improwizator plugin core: host-automatable parameter table, versioned state blob, and a real-time processor synced to the host transport."
+publish = false
+
+[dependencies]
+impro-core = { path = "../core" }
+impro-engine = { path = "../engine" }
+impro-model = { path = "../model" }

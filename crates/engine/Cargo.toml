@@ -1,0 +1,15 @@
+[package]
+name = "impro-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Pure, I/O-free chord engine for Improwizator: grid, parts, sync, injectable clock."
+publish = false
+
+[features]
+# Exposes the shared engine test helpers to the tests of dependent crates.
+test-support = []
+
+[dependencies]
+impro-core = { path = "../core" }

@@ -9,9 +9,11 @@ publish = false
 
 [dependencies]
 impro-core = { path = "../core" }
+impro-engine = { path = "../engine" }
 midir = "0.11"
 libc = "0.2"
 ctrlc = { version = "3", features = ["termination"] }
 
 [dev-dependencies]
 alsa = "0.12"
+impro-engine = { path = "../engine", features = ["test-support"] }

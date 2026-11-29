@@ -1,0 +1,16 @@
+[package]
+name = "impro-model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Improwizator settings model: setup, params, plan building, accept modes, pending changes and UI strings, without any GUI."
+publish = false
+
+[features]
+# Polish as the default language, for dependents that test against the Polish texts.
+test-pl = []
+
+[dependencies]
+impro-core = { path = "../core" }
+impro-engine = { path = "../engine" }

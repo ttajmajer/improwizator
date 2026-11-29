@@ -17,14 +17,14 @@ use impro_core::{
     Key, Note, PadConfig, PitchClass, Scale,
 };
 
-use crate::clock::VirtualClock;
-use crate::engine::{Action, ApplyAt, Cmd, Config, Engine};
-use crate::grid::{Accent, Rate, Rhythm};
-use crate::outputs::{Outputs, Route, ARP_ROUTE, BASS_ROUTE, PAD_ROUTE};
-use crate::parts::{ChordBars, PartId, PartNotes, PartSpec, Progression};
 use crate::scheduler::admit;
-use crate::sync::{PortSet, SyncConfig, MIDI_CLOCK, MIDI_START, MIDI_STOP};
 use crate::MockMidi;
+use crate::VirtualClock;
+use crate::{Accent, Rate, Rhythm};
+use crate::{Action, ApplyAt, Cmd, Config, Engine};
+use crate::{ChordBars, PartId, PartNotes, PartSpec, Progression};
+use crate::{Outputs, Route, ARP_ROUTE, BASS_ROUTE, PAD_ROUTE};
+use crate::{PortSet, SyncConfig, MIDI_CLOCK, MIDI_START, MIDI_STOP};
 
 const SEEDS: u64 = 1000;
 const COMMANDS: usize = 24;

@@ -1,32 +1,26 @@
-mod accept;
-mod i18n;
-mod logic;
-mod logic_parts;
 mod panel;
 mod panel_parts;
 mod parts_ui;
-mod pending;
-#[cfg(test)]
-mod reload_tests;
 mod theme;
 mod widgets;
 
+use impro_model::{accept, i18n, logic};
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use accept::{AcceptMode, ApplyButton, Trigger};
 use eframe::egui::{self, Id};
-use i18n::{Msg, Notice};
 use impro_core::Scale;
-use logic::{bpm_command, seed_from_nanos, view_of, ChordLabel, Plan, View};
-use logic_parts::{build_plan, live_commands, needs_restart, Live, PartsView, Setup};
+use impro_model::accept::{AcceptMode, ApplyButton, Trigger};
+use impro_model::i18n::{Msg, Notice};
+use impro_model::logic::{bpm_command, seed_from_nanos, view_of, ChordLabel, Plan, View};
+use impro_model::logic_parts::{build_plan, live_commands, needs_restart, Live, PartsView, Setup};
+use impro_model::pending::{choice_led, Led, Pending, Playing, BLINK_PERIOD};
 use midi::{
     ApplyAt, Cmd, Config, MonotonicClock, Outputs, PartsState, Scheduler, SpawnOptions, State,
     ARP_ROUTE, BASS_ROUTE, MAX_BPM, MIN_BPM, PAD_ROUTE,
 };
 use panel::{DisplayInput, Layout};
 use panel_parts::PartsLayout;
-use pending::{choice_led, Led, Pending, Playing, BLINK_PERIOD};
 use theme::Palette;
 use widgets::{Btn, Gfx, LedPos, Ring};
 

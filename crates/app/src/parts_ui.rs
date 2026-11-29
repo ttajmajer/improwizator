@@ -6,21 +6,21 @@ use eframe::egui::{self, Id};
 use impro_core::{ArpRestart, BassTrigger, ChordType, Lead, Voicing, OCTAVES, RATCHETS};
 use midi::PartId;
 
-use crate::i18n::{self, Msg, Notice};
-use crate::logic::{ending_label, style_label, GenKnob, ENDINGS, STYLES};
-use crate::logic_parts::{
+use crate::panel::{blink, norm, short_chord_type_label, StepAccumulator, R};
+use crate::panel_parts::{
+    KnobPlate, PortField, FOLLOW_LABEL_SIZE, MUTE_LABEL_SIZE, RHYTHM_LABEL_SIZE, ROW_LABEL_SIZE,
+};
+use crate::widgets::{Btn, Gfx, KnobOut, LedPos, Ring};
+use crate::App;
+use impro_model::i18n::{self, Msg, Notice};
+use impro_model::logic::{ending_label, style_label, GenKnob, ENDINGS, STYLES};
+use impro_model::logic_parts::{
     arp_pattern_label, arp_patterns, bass_notes_label, channel_text, inversion_label,
     next_inversion, note_name, port_text, rate_label, trigger_label, voicing_label, ArpParams,
     BassParams, PadParams, PlanError, RouteField, ARP_RATES, BASS_NOTE_SETS, BASS_OCTAVE_MAX,
     BASS_OCTAVE_MIN, BASS_RHYTHMS, GATE_MAX, GATE_MIN, PAD_RHYTHMS, POSITION_MAX, POSITION_MIN,
 };
-use crate::panel::{blink, norm, short_chord_type_label, StepAccumulator, R};
-use crate::panel_parts::{
-    KnobPlate, PortField, FOLLOW_LABEL_SIZE, MUTE_LABEL_SIZE, RHYTHM_LABEL_SIZE, ROW_LABEL_SIZE,
-};
-use crate::pending::{choice_led, Led, Pending, BLINK_PERIOD};
-use crate::widgets::{Btn, Gfx, KnobOut, LedPos, Ring};
-use crate::App;
+use impro_model::pending::{choice_led, Led, Pending, BLINK_PERIOD};
 
 /// A key of a part plate with its LED level, tip and label size.
 struct Key<'a> {

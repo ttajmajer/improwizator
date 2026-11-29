@@ -9,12 +9,12 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SendError, Sender, TryRe
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crate::clock::Clock;
-use crate::engine::{Action, Cmd, Config, Engine, State};
-use crate::outputs::{Outputs, Route};
-use crate::parts::PartsState;
-use crate::sync::{PortSet, SyncState};
+use crate::Clock;
 use crate::MidiOut;
+use crate::PartsState;
+use crate::{Action, Cmd, Config, Engine, State};
+use crate::{Outputs, Route};
+use crate::{PortSet, SyncState};
 
 /// The last stretch before a deadline is spent spinning instead of blocking in `recv_timeout`:
 /// a futex wakeup costs timer slack plus scheduler latency, a spin does not.
@@ -357,9 +357,9 @@ mod tests {
     use impro_core::Note;
 
     use super::*;
-    use crate::clock::MonotonicClock;
-    use crate::engine::{bar_duration, ApplyAt, Timed};
+    use crate::MonotonicClock;
     use crate::SyncConfig;
+    use crate::{bar_duration, ApplyAt, Timed};
     use crate::{AlsaMidiOut, MidiError, MockMidi};
 
     const TIMEOUT: Duration = Duration::from_secs(5);
@@ -907,7 +907,7 @@ mod tests {
     fn pad_and_drone() -> Cmd {
         use impro_core::{BassConfig, ChordStep, ChordType, Key, PadConfig, PitchClass, Scale};
 
-        use crate::parts::{ChordBars, PartSpec, Progression};
+        use crate::{ChordBars, PartSpec, Progression};
         Cmd::StartParts {
             parts: vec![
                 PartSpec::pad(PadConfig::default()),
@@ -926,7 +926,7 @@ mod tests {
 
     #[test]
     fn parts_play_on_two_ports_follow_live_commands_and_report_their_state() {
-        use crate::parts::PartId;
+        use crate::PartId;
         let (a, b) = (MockMidi::new(), MockMidi::new());
         let sched = Scheduler::spawn_multi(
             Outputs::pad_bass(a.clone(), b.clone()),
@@ -987,7 +987,7 @@ mod tests {
         use impro_core::Scale;
         use impro_core::{ArpConfig, BassConfig, ChordStep, ChordType, Key, PadConfig, PitchClass};
 
-        use crate::parts::{ChordBars, PartSpec, Progression};
+        use crate::{ChordBars, PartSpec, Progression};
         Cmd::StartParts {
             parts: vec![
                 PartSpec::pad(PadConfig::default()),
@@ -1007,7 +1007,7 @@ mod tests {
 
     #[test]
     fn arp_plays_on_the_third_port_and_two_ports_refuse_it() {
-        use crate::outputs::{ARP_ROUTE, BASS_ROUTE, PAD_ROUTE};
+        use crate::{ARP_ROUTE, BASS_ROUTE, PAD_ROUTE};
         let (a, b, c) = (MockMidi::new(), MockMidi::new(), MockMidi::new());
         let sched = Scheduler::spawn_multi(
             Outputs::pad_bass_arp(a.clone(), b.clone(), c.clone()),
@@ -1065,7 +1065,7 @@ mod tests {
     }
 
     fn spawn_four(o: Outputs) -> Scheduler {
-        use crate::outputs::{ARP_ROUTE, BASS_ROUTE, PAD_ROUTE};
+        use crate::{ARP_ROUTE, BASS_ROUTE, PAD_ROUTE};
         Scheduler::spawn_multi(
             o,
             MonotonicClock::new(),
@@ -1175,7 +1175,7 @@ mod tests {
 
     #[test]
     fn a_part_cannot_be_routed_to_the_sync_port() {
-        use crate::outputs::{Route, ARP_ROUTE};
+        use crate::{Route, ARP_ROUTE};
         let (o, _m) = four_ports();
         let sched = spawn_four(o);
         sched.send(pad_bass_arp_start()).unwrap();

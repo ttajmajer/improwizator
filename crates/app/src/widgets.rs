@@ -7,10 +7,10 @@ use eframe::egui::{
     StrokeKind, Ui,
 };
 
-use crate::i18n::{Lang, Msg};
 use crate::panel::{blink, knob_angle, DisplayText, Fit, KnobSpot, StepAccumulator, R};
 use crate::panel_parts::shrink_to_fit;
 use crate::theme::{mix, Palette};
+use impro_model::i18n::{Lang, Msg};
 
 /// Distance between the MIDI indicator text and the language switch, in panel units.
 const SWITCH_GAP: f32 = 58.0;
