@@ -7,6 +7,7 @@
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
+caller=$(pwd)
 profile=debug
 flag=
 if [ "${1:-}" = "--release" ]; then
@@ -19,6 +20,7 @@ cd "$here"
 cargo build -p impro-lv2 $flag
 target=$(cargo metadata --format-version 1 --no-deps | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 out=${1:-$target/lv2}
+case $out in /*) ;; *) out=$caller/$out ;; esac
 bundle=$out/improwizator.lv2
 mkdir -p "$bundle"
 "$target/$profile/gen-ttl" "$bundle"

@@ -110,7 +110,7 @@ checksum = "fb5dfbc6d8d2675589ccbe4d0fd61df2419075625f8c1a62325e718e2b0049f9"
 
 [[package]]
 name = "app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "impro-core",
@@ -1157,18 +1157,18 @@ dependencies = [
 
 [[package]]
 name = "impro-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "impro-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "impro-core",
 ]
 
 [[package]]
 name = "impro-lv2"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "impro-plugin",
  "libc",
@@ -1176,7 +1176,7 @@ dependencies = [
 
 [[package]]
 name = "impro-model"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "impro-core",
  "impro-engine",
@@ -1184,7 +1184,7 @@ dependencies = [
 
 [[package]]
 name = "impro-plugin"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "impro-core",
  "impro-engine",
@@ -1193,7 +1193,7 @@ dependencies = [
 
 [[package]]
 name = "impro-vst3"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "impro-plugin",
  "nice-plug",
@@ -1469,7 +1469,7 @@ dependencies = [
 
 [[package]]
 name = "midi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alsa",
  "ctrlc",
