@@ -14,6 +14,8 @@ use impro_model::i18n::{Lang, Msg};
 
 /// Distance between the MIDI indicator text and the language switch, in panel units.
 const SWITCH_GAP: f32 = 58.0;
+/// Distance between the right edge of the language switch and the header links.
+const LINKS_GAP: f32 = 58.0;
 
 /// "HARMONY" -> "H A R M O N Y".
 fn spaced(text: &str) -> String {
@@ -230,6 +232,43 @@ impl Gfx<'_> {
                 );
                 right.x = bar.left() - gap;
             }
+        }
+        clicked
+    }
+
+    /// Clickable header texts left of the language switch, right to left in the order given;
+    /// returns the index of the one clicked, if any.
+    pub fn header_links(&self, ui: &mut Ui, header: R, links: &[(&str, &str)]) -> Option<usize> {
+        let font = self.prop(9.5);
+        let gap = self.s(16.0);
+        let mut right = self.pos(
+            header.right() - 44.0 - 11.0 - SWITCH_GAP - LINKS_GAP,
+            header.cy() + 2.0,
+        );
+        let mut clicked = None;
+        for (i, (text, tip)) in links.iter().enumerate() {
+            let rect = self.painter.text(
+                right,
+                Align2::RIGHT_CENTER,
+                text,
+                font.clone(),
+                self.pal.label_dim,
+            );
+            let hit = rect.expand2(egui::vec2(self.s(4.0), self.s(6.0)));
+            let resp = ui
+                .interact(hit, Id::unique(("header_link", i)), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(*tip);
+            if resp.hovered() {
+                self.painter.line_segment(
+                    [rect.left_bottom(), rect.right_bottom()],
+                    Stroke::new(self.s(0.8), self.pal.label_dim),
+                );
+            }
+            if resp.clicked() {
+                clicked = Some(i);
+            }
+            right.x = rect.left() - gap;
         }
         clicked
     }

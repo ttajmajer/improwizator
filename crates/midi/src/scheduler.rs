@@ -57,7 +57,7 @@ pub struct Scheduler {
     state_rx: Receiver<State>,
     parts_rx: Receiver<PartsState>,
     sync_rx: Receiver<SyncState>,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<JoinHandle<Outputs>>,
     rt_status: RtStatus,
 }
 
@@ -168,11 +168,18 @@ impl Scheduler {
         self.stop_thread();
     }
 
-    fn stop_thread(&mut self) {
-        if let Some(thread) = self.thread.take() {
-            let _ = self.cmd_tx.send(Cmd::Shutdown);
-            let _ = thread.join();
-        }
+    /// Like [`Scheduler::shutdown`], but hands back the outputs, silenced (NOTE OFF of every
+    /// sounding note, CC 123, Stop to a running clock), so they can be reused or changed
+    /// without closing the ports. `None` when the realtime thread had panicked (the outputs
+    /// were then dropped, and silenced, on its way down).
+    pub fn into_outputs(mut self) -> Option<Outputs> {
+        self.stop_thread()
+    }
+
+    fn stop_thread(&mut self) -> Option<Outputs> {
+        let thread = self.thread.take()?;
+        let _ = self.cmd_tx.send(Cmd::Shutdown);
+        thread.join().ok()
     }
 }
 
@@ -285,7 +292,7 @@ fn run<C: Clock>(
     route: Route,
     cmd_rx: Receiver<Cmd>,
     mut feedback: Feedback,
-) {
+) -> Outputs {
     outputs.all_notes_off_cc();
     let mut engine = Engine::with_route(config, route);
     feedback.publish(&engine);
@@ -324,7 +331,10 @@ fn run<C: Clock>(
             }
         }
     }
-    // `outputs` is dropped here: every port's TrackedMidi::drop runs panic() (also on unwind).
+    // Returned silent; when dropped (or on unwind), every port's TrackedMidi::drop runs panic().
+    let _ = outputs.panic_all();
+    outputs.stop_clocks();
+    outputs
 }
 
 enum Spin {
@@ -448,6 +458,38 @@ mod tests {
         finishes_in_time(move || sched.shutdown());
         let msgs = mock.messages();
         assert_eq!(msgs.first(), Some(&vec![0xB0, 123, 0]));
+    }
+
+    #[test]
+    fn into_outputs_hands_back_silent_outputs_that_can_play_again() {
+        let mock = MockMidi::new();
+        let sched = Scheduler::spawn(mock.clone(), MonotonicClock::new(), fast()).unwrap();
+        sched.send(Cmd::Start { chords: chords() }).unwrap();
+        wait_state(&sched, |s| s.playing);
+        let outputs = sched.into_outputs().expect("thread ended normally");
+        assert_eq!(outputs.len(), 1);
+        assert!(outputs.active_notes(0).is_empty());
+        let msgs = mock.messages();
+        assert_eq!(
+            count(&msgs, 0x90),
+            count(&msgs, 0x80),
+            "every NOTE ON got its NOTE OFF"
+        );
+
+        let sched = Scheduler::spawn_multi(
+            outputs,
+            MonotonicClock::new(),
+            fast(),
+            SpawnOptions::default(),
+            &[Route::default()],
+        )
+        .unwrap();
+        sched.send(Cmd::Start { chords: chords() }).unwrap();
+        wait_state(&sched, |s| s.playing);
+        finishes_in_time(move || sched.shutdown());
+        let msgs = mock.messages();
+        assert_eq!(count(&msgs, 0x90), count(&msgs, 0x80));
+        assert!(count(&msgs, 0x90) >= 6, "the same port played twice");
     }
 
     #[test]

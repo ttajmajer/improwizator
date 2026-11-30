@@ -242,6 +242,37 @@ messages! {
     TipEnding => "Progression ending: Loop (leads back to the start), Authentic V-I, Plagal IV-I, Half cadence on V",
         "Zakończenie progresji: Pętla (prowadzi do początku), Autentyczna V-I, Plagalna IV-I, Półkadencja na V";
     TipLangToggle => "Interface language", "Język interfejsu";
+
+    MidiPorts => "MIDI PORTS", "PORTY MIDI";
+    TipMidiPorts => "Choose where Pad, Bass and Arp send MIDI",
+        "Wybierz, dokąd Pad, Bas i Arp wysyłają MIDI";
+    PortsTitle => "MIDI outputs", "Wyjścia MIDI";
+    PortsIntro => "Virtual: the app's own port, connected by hand (aconnect, pw-link, a patchbay). System port: the app connects to it itself.",
+        "Wirtualny: własny port aplikacji, łączony ręcznie (aconnect, pw-link, patchbay). Port systemowy: aplikacja łączy się z nim sama.";
+    PortsTakesEffect => "A change takes effect at the next START.",
+        "Zmiana działa od następnego START.";
+    PortsLocked => "Stop playback to change the outputs",
+        "Zatrzymaj odtwarzanie, aby zmienić wyjścia";
+    PortsRefresh => "Refresh", "Odśwież";
+    TipPortsRefresh => "Read the list of system MIDI ports again",
+        "Wczytaj ponownie listę portów MIDI systemu";
+    PortsNone => "No system MIDI ports found", "Nie znaleziono portów MIDI systemu";
+    PortVirtual => "Virtual", "Wirtualny";
+    PortMissing => "not found", "nie znaleziono";
+    PortsSystem => "System ports", "Porty systemowe";
+
+    About => "ABOUT", "O PROGRAMIE";
+    TipAbout => "About Improwizator", "O programie Improwizator";
+    AboutTitle => "About Improwizator", "O programie Improwizator";
+    AboutDescription => "An instrument for assisted improvisation: it generates chord progressions and plays them as pad, bass and arpeggio parts on external synthesizers over MIDI.",
+        "Instrument do wspomaganej improwizacji: generuje progresje akordów i gra je jako partie pada, basu i arpeggio na zewnętrznych syntezatorach przez MIDI.";
+    AboutVersion => "Version", "Wersja";
+    AboutAuthor => "Author", "Autor";
+    AboutLicense => "License: GNU GPL v3.0 only (GPL-3.0-only). A commercial license is available, see COMMERCIAL.md.",
+        "Licencja: wyłącznie GNU GPL v3.0 (GPL-3.0-only). Dostępna jest licencja komercyjna, zob. COMMERCIAL.md.";
+    AboutRepository => "Source code", "Kod źródłowy";
+    AboutLibraries => "Built with open-source libraries, among others egui/eframe and midir (MIT/Apache-2.0 licenses).",
+        "Korzysta z bibliotek open source, m.in. egui/eframe i midir (licencje MIT/Apache-2.0).";
 }
 
 impl Msg {
@@ -267,6 +298,22 @@ pub fn route_tip(lang: Lang, name: &str, label: &str) -> String {
     }
 }
 
+/// Outputs (`PAD, BASS`) whose system port was not found and that use their virtual port.
+pub fn port_fallback(lang: Lang, outputs: &str) -> String {
+    match lang {
+        Lang::En => format!("Port not found, using the virtual one: {outputs}"),
+        Lang::Pl => format!("Brak portu, użyto wirtualnego: {outputs}"),
+    }
+}
+
+/// The system port list could not be read.
+pub fn ports_list_error(lang: Lang, error: &str) -> String {
+    match lang {
+        Lang::En => format!("Cannot list MIDI ports: {error}"),
+        Lang::Pl => format!("Nie można odczytać portów MIDI: {error}"),
+    }
+}
+
 /// Status of the engine: `bar` is 1-based.
 pub fn engine_status(lang: Lang, playing: bool, bar: u64, bpm: f64) -> String {
     match (lang, playing) {
@@ -280,6 +327,8 @@ pub fn engine_status(lang: Lang, playing: bool, bar: u64, bpm: f64) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
     NoOutput(String),
+    /// Names of the outputs that fell back to their virtual port.
+    PortFallback(String),
     EngineStopped,
     Rejected,
     Plan(PlanError),
@@ -290,6 +339,7 @@ impl Notice {
         let lang = lang();
         match self {
             Notice::NoOutput(e) => no_output(lang, e),
+            Notice::PortFallback(outputs) => port_fallback(lang, outputs),
             Notice::EngineStopped => Msg::ErrEngineStopped.text(lang).to_string(),
             Notice::Rejected => Msg::ErrRejected.text(lang).to_string(),
             Notice::Plan(e) => e.message(),
@@ -345,6 +395,8 @@ mod tests {
         }
         let all = [
             no_output(Lang::En, "x"),
+            port_fallback(Lang::En, "PAD"),
+            ports_list_error(Lang::En, "x"),
             route_tip(Lang::En, "CH", "+"),
             engine_status(Lang::En, true, 1, 120.0),
             engine_status(Lang::En, false, 1, 120.0),

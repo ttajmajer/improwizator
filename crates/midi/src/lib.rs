@@ -14,6 +14,7 @@ mod engine_outputs_tests;
 #[cfg(test)]
 mod engine_prop_tests;
 mod outputs;
+mod ports;
 mod scheduler;
 
 pub use impro_engine::{
@@ -26,8 +27,12 @@ pub use impro_engine::{
     SYNC_PORT, TICKS_PER_BAR, TICKS_PER_BEAT, TICKS_PER_PULSE,
 };
 pub use outputs::{
-    Outputs, ARP_CLIENT, ARP_PORT_NAME, BASS_CLIENT, BASS_PORT_NAME, PAD_CLIENT, PAD_PORT_NAME,
-    SYNC_CLIENT, SYNC_PORT_NAME,
+    BoxedOut, Outputs, ARP_CLIENT, ARP_PORT_NAME, BASS_CLIENT, BASS_PORT_NAME, PAD_CLIENT,
+    PAD_PORT_NAME, SYNC_CLIENT, SYNC_PORT_NAME,
+};
+pub use ports::{
+    find_port, is_own_port, system_output_ports, Opened, OutputKind, PortBackend, PortTarget,
+    SystemPorts,
 };
 pub use scheduler::{RtStatus, Scheduler, SpawnOptions};
 
@@ -71,6 +76,21 @@ impl AlsaMidiOut {
         let out = MidiOutput::new(client_name).map_err(|e| MidiError(e.to_string()))?;
         let conn = out
             .create_virtual(port_name)
+            .map_err(|e| MidiError(e.to_string()))?;
+        Ok(Self { conn })
+    }
+
+    /// An output of client `client_name` connected to the existing port listed (by midir) as
+    /// `target`, e.g. `Synth:Synth MIDI 1 24:0`.
+    pub fn connect(client_name: &str, port_name: &str, target: &str) -> Result<Self, MidiError> {
+        let out = MidiOutput::new(client_name).map_err(|e| MidiError(e.to_string()))?;
+        let port = out
+            .ports()
+            .into_iter()
+            .find(|p| out.port_name(p).is_ok_and(|n| n == target))
+            .ok_or_else(|| MidiError(format!("no MIDI port {target}")))?;
+        let conn = out
+            .connect(&port, port_name)
             .map_err(|e| MidiError(e.to_string()))?;
         Ok(Self { conn })
     }

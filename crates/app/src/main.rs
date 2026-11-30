@@ -1,3 +1,4 @@
+mod dialogs;
 mod panel;
 mod panel_parts;
 mod parts_ui;
@@ -8,6 +9,7 @@ use impro_model::{accept, i18n, logic};
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use dialogs::PortsWindow;
 use eframe::egui::{self, Id};
 use impro_core::Scale;
 use impro_model::accept::{AcceptMode, ApplyButton, Trigger};
@@ -16,8 +18,9 @@ use impro_model::logic::{bpm_command, seed_from_nanos, view_of, ChordLabel, Plan
 use impro_model::logic_parts::{build_plan, live_commands, needs_restart, Live, PartsView, Setup};
 use impro_model::pending::{choice_led, Led, Pending, Playing, BLINK_PERIOD};
 use midi::{
-    ApplyAt, Cmd, Config, MonotonicClock, Outputs, PartsState, Scheduler, SpawnOptions, State,
-    ARP_ROUTE, BASS_ROUTE, MAX_BPM, MIN_BPM, PAD_ROUTE,
+    ApplyAt, Cmd, Config, MonotonicClock, Opened, OutputKind, Outputs, PartsState, PortTarget,
+    Scheduler, SpawnOptions, State, SystemPorts, ARP_ROUTE, BASS_ROUTE, MAX_BPM, MIN_BPM,
+    PAD_ROUTE,
 };
 use panel::{DisplayInput, Layout};
 use panel_parts::PartsLayout;
@@ -52,13 +55,20 @@ struct App {
     message: Option<Notice>,
     layout: Layout,
     parts_layout: PartsLayout,
+    ports: PortsWindow,
+    /// The port each output of the running scheduler uses.
+    in_use: Vec<PortTarget>,
+    /// Outputs whose chosen system port was missing at the last START.
+    fallbacks: Vec<OutputKind>,
+    about_open: bool,
 }
 
 impl App {
     fn new() -> Self {
-        let (scheduler, message) = match spawn_scheduler() {
-            Ok(s) => (Some(s), None),
-            Err(e) => (None, Some(Notice::NoOutput(e))),
+        let ports = PortsWindow::new();
+        let (scheduler, in_use, message) = match spawn_scheduler(&ports.wanted) {
+            Ok((s, opened)) => (Some(s), opened.targets, None),
+            Err(e) => (None, ports.wanted.clone(), Some(Notice::NoOutput(e))),
         };
         Self {
             scheduler,
@@ -76,7 +86,43 @@ impl App {
             message,
             layout: Layout::new(),
             parts_layout: PartsLayout::new(),
+            ports,
+            in_use,
+            fallbacks: Vec::new(),
+            about_open: false,
         }
+    }
+
+    /// Before START: when the chosen ports differ from those in use, takes the outputs back
+    /// from the stopped realtime thread, reopens only the outputs that changed (the others keep
+    /// their ports and connections) and starts a new thread with them. A chosen system port
+    /// that is missing falls back to the virtual port; the returned notice says so.
+    fn apply_ports(&mut self) -> Option<Notice> {
+        if self.ports.wanted == self.in_use {
+            return None;
+        }
+        let scheduler = self.scheduler.take()?;
+        let reopened = match scheduler.into_outputs() {
+            Some(mut outputs) => outputs
+                .retarget(&mut SystemPorts, &self.in_use, &self.ports.wanted)
+                .map(|opened| (outputs, opened)),
+            None => Outputs::open_targets(&mut SystemPorts, &self.ports.wanted),
+        };
+        let (scheduler, opened) = match reopened
+            .map_err(|e| e.to_string())
+            .and_then(|(outputs, opened)| Ok((start_thread(outputs)?, opened)))
+        {
+            Ok(ok) => ok,
+            Err(e) => return Some(Notice::NoOutput(e)),
+        };
+        self.scheduler = Some(scheduler);
+        self.state = None;
+        self.parts = PartsState::default();
+        self.seen_rejected = 0;
+        self.in_use = opened.targets;
+        self.fallbacks = opened.fallbacks;
+        (!self.fallbacks.is_empty())
+            .then(|| Notice::PortFallback(dialogs::kinds_text(&self.fallbacks)))
     }
 
     fn send(&mut self, cmd: Cmd) {
@@ -88,6 +134,11 @@ impl App {
     }
 
     fn start(&mut self) {
+        let port_notice = self.apply_ports();
+        if self.scheduler.is_none() {
+            self.message = port_notice;
+            return;
+        }
         match build_plan(&self.setup) {
             Ok(plan) => {
                 for cmd in plan.commands.clone() {
@@ -98,9 +149,29 @@ impl App {
                 self.playing.started(&self.setup);
                 self.played = Some(self.setup.clone());
                 self.live = Some(self.setup.live());
-                self.message = None;
+                self.message = port_notice;
             }
             Err(e) => self.message = Some(Notice::Plan(e)),
+        }
+    }
+
+    /// Header links and the windows they open.
+    fn dialogs(&mut self, ui: &mut egui::Ui, g: &Gfx, header: panel::R, playing: bool) {
+        let links = [
+            (Msg::About.t(), Msg::TipAbout.t()),
+            (Msg::MidiPorts.t(), Msg::TipMidiPorts.t()),
+        ];
+        match g.header_links(ui, header, &links) {
+            Some(0) => self.about_open = !self.about_open,
+            Some(_) => self.ports.toggle(),
+            None => {}
+        }
+        let ctx = ui.ctx().clone();
+        if self.ports.open {
+            self.ports.show(&ctx, playing, &self.fallbacks);
+        }
+        if self.about_open {
+            dialogs::about(&ctx, &mut self.about_open);
         }
     }
 
@@ -496,6 +567,7 @@ impl eframe::App for App {
         if let Some(lang) = g.lang_switch(ui, l.header, i18n::lang()) {
             i18n::set_lang(lang);
         }
+        self.dialogs(ui, &g, l.header, view.playing);
         g.section_marks(
             self.parts_layout.harmony_caption,
             self.parts_layout.divider_y,
@@ -559,8 +631,13 @@ impl eframe::App for App {
     }
 }
 
-fn spawn_scheduler() -> Result<Scheduler, String> {
-    let outputs = Outputs::alsa_pad_bass_arp().map_err(|e| e.to_string())?;
+fn spawn_scheduler(targets: &[PortTarget]) -> Result<(Scheduler, Opened), String> {
+    let (outputs, opened) =
+        Outputs::open_targets(&mut SystemPorts, targets).map_err(|e| e.to_string())?;
+    Ok((start_thread(outputs)?, opened))
+}
+
+fn start_thread(outputs: Outputs) -> Result<Scheduler, String> {
     Scheduler::spawn_multi(
         outputs,
         MonotonicClock::new(),

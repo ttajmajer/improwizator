@@ -34,8 +34,28 @@ app is running.
   The `improwizator-sync:sync` port will not show up in `aconnect -l`.
 - If the outputs cannot be created, the display shows the message `No MIDI output: ...`,
   and the header shows `NO MIDI` (instead of `MIDI OUT`); START and PANIC are then inactive.
+- `ABOUT` in the header opens a window with the name, version, author, license (GPL-3.0-only, commercial
+  license: `COMMERCIAL.md`) and the repository address.
 
 ## 2. Connecting to synthesizers
+
+### Choosing ports in the app
+
+`MIDI PORTS` in the header opens the "MIDI outputs" window: one row each for PAD, BASS and ARP, each with
+a list holding the virtual port (`Virtual: improwizator-pad:pad` and so on, the default) and the system
+MIDI ports (on Linux the ALSA-seq ports that can be connected to, e.g. `Midi Through:Midi Through Port-0 14:0`).
+The app's own ports are not listed. `Refresh` reads the list again.
+
+- System port: the app connects to it itself (client `improwizator-pad` with a `pad` port connected to
+  the chosen port, visible in `aconnect -l`). No manual connection is needed then.
+- The choice can be changed only while stopped (during playback the lists are disabled, a tooltip says why)
+  and takes effect at the next START. Only the outputs that changed are reopened, so the other virtual
+  ports and their connections stay.
+- A port is looked up by name; if only its client number changed (`24:0` -> `28:0`), the app still finds it.
+  If a chosen port is missing at START or refuses the connection, that output uses its virtual port, and
+  the display and the window show `Port not found, using the virtual one: ...`. The next START tries again.
+- The choice is not saved: after a restart every output is virtual.
+- The clock port (`improwizator-sync:sync`) has no row, because the GUI does not open it yet.
 
 ### ALSA (without PipeWire)
 

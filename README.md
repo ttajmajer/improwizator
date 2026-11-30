@@ -71,6 +71,7 @@ IMPRO_STYLE=classic|pop|modal   # starting generator style (default: pop)
 ```
 
 The language can also be switched at any time with the `EN | PL` toggle in the panel header.
+`ABOUT` in the header shows the version, author and license.
 
 ## Getting started
 
@@ -103,6 +104,15 @@ aconnect improwizator-arp:arp  <client>:<port>
 pw-link -o | grep improwizator
 pw-link 'Midi-Bridge:improwizator-pad:pad' '<synth>:<midi-in>'
 ```
+
+**From the app:** `MIDI PORTS` in the panel header opens the MIDI outputs window. For each of PAD, BASS
+and ARP choose either its virtual port (the default, connected by hand as above) or an existing system
+MIDI port (a USB-MIDI interface, a software synth input), which the app then connects to itself.
+`Refresh` reads the port list again. The choice can be changed only while stopped and takes effect at
+the next START; only the outputs that changed are reopened. If a chosen port is missing at START, that
+output uses its virtual port and the display says so. The choice is not saved between runs.
+
+![MIDI outputs window](docs/img/midi-ports.png)
 
 **One-command demo:** `scripts/demo.sh` builds the app, starts three instances of the free Helm synth
 (LV2 via `jalv`) and connects MIDI and audio. It needs PipeWire with wireplumber, `pipewire-jack`,

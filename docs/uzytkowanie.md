@@ -31,8 +31,28 @@ aplikacja działa.
   Port `improwizator-sync:sync` nie pojawi się w `aconnect -l`.
 - Jeśli nie da się utworzyć wyjść, wyświetlacz pokazuje komunikat `Brak wyjścia MIDI: ...`,
   a w nagłówku jest napis `BRAK MIDI` (zamiast `MIDI OUT`); START i PANIC są wtedy nieaktywne.
+- `O PROGRAMIE` w nagłówku otwiera okno z nazwą, wersją, autorem, licencją (GPL-3.0-only, licencja
+  komercyjna: `COMMERCIAL.md`) i adresem repozytorium.
 
 ## 2. Łączenie z syntezatorami
+
+### Wybór portów w aplikacji
+
+`PORTY MIDI` w nagłówku otwiera okno „Wyjścia MIDI”: jeden wiersz na PAD, BASS i ARP, w każdym lista
+z portem wirtualnym (`Wirtualny: improwizator-pad:pad` itd., domyślnie) i portami MIDI systemu
+(na Linuksie porty ALSA-seq, z którymi można się połączyć, np. `Midi Through:Midi Through Port-0 14:0`).
+Własne porty aplikacji nie są na liście. `Odśwież` czyta listę ponownie.
+
+- Port systemowy: aplikacja sama się z nim łączy (klient `improwizator-pad` z portem `pad` połączonym
+  z wybranym portem, widać to w `aconnect -l`). Połączenie ręczne nie jest wtedy potrzebne.
+- Zmiana jest możliwa tylko po zatrzymaniu (w trakcie gry listy są nieaktywne, podpowiedź mówi dlaczego)
+  i działa od następnego START. Otwierane są ponownie tylko zmienione wyjścia, więc pozostałe porty
+  wirtualne i połączenia z nimi zostają.
+- Port szukany jest po nazwie; gdy zmienił się tylko numer klienta (`24:0` -> `28:0`), aplikacja go znajdzie.
+  Gdy wybranego portu przy START nie ma albo nie da się z nim połączyć, wyjście używa portu wirtualnego,
+  a wyświetlacz i okno pokazują `Brak portu, użyto wirtualnego: ...`. Kolejny START próbuje ponownie.
+- Wybór nie jest zapisywany: po uruchomieniu wszystkie wyjścia są wirtualne.
+- Port zegara (`improwizator-sync:sync`) nie ma wiersza, bo GUI go jeszcze nie otwiera.
 
 ### ALSA (bez PipeWire)
 

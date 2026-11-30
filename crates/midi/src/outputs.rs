@@ -24,7 +24,7 @@ impl<T: MidiOut + ?Sized> MidiOut for Box<T> {
     }
 }
 
-type BoxedOut = Box<dyn MidiOut + Send>;
+pub type BoxedOut = Box<dyn MidiOut + Send>;
 
 /// A set of MIDI outputs. Dropping it silences every port (each `TrackedMidi` panics on drop).
 #[derive(Default)]
@@ -48,6 +48,32 @@ impl Outputs {
     /// the Stop on drop when a Start went out ([`TrackedMidi::realtime_only`]).
     pub fn push_realtime_only<O: MidiOut + Send + 'static>(&mut self, out: O) -> PortId {
         self.ports.push(TrackedMidi::realtime_only(Box::new(out)));
+        self.ports.len() - 1
+    }
+
+    /// Puts `out` in place of output `port`, keeping whether it is real-time only and the
+    /// channels its panics cover. The old output is dropped, which silences it.
+    pub fn replace(&mut self, port: PortId, out: BoxedOut) -> Result<(), MidiError> {
+        let old = self.port(port)?;
+        let mut new = if old.is_realtime_only() {
+            TrackedMidi::realtime_only(out)
+        } else {
+            TrackedMidi::new(out)
+        };
+        for channel in old.panic_channels() {
+            new.add_panic_channel(channel);
+        }
+        *old = new;
+        Ok(())
+    }
+
+    /// [`Outputs::push`] or [`Outputs::push_realtime_only`] of an output that is boxed already.
+    pub(crate) fn push_boxed(&mut self, out: BoxedOut, realtime_only: bool) -> PortId {
+        self.ports.push(if realtime_only {
+            TrackedMidi::realtime_only(out)
+        } else {
+            TrackedMidi::new(out)
+        });
         self.ports.len() - 1
     }
 
@@ -210,6 +236,15 @@ impl Outputs {
             }
         }
         first_err.map_or(Ok(()), Err)
+    }
+
+    /// Stop to every port whose clock is running (a Start went out without its Stop).
+    pub fn stop_clocks(&mut self) {
+        for port in &mut self.ports {
+            if port.clock_running() {
+                let _ = port.realtime(crate::MIDI_STOP);
+            }
+        }
     }
 
     /// CC 123 on every registered channel of every port, without touching the tracked notes

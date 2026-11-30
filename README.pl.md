@@ -68,6 +68,7 @@ IMPRO_STYLE=classic|pop|modal   # styl startowy generatora (domyślnie pop)
 ```
 
 Język można też przełączyć w trakcie pracy przełącznikiem `EN | PL` w nagłówku panelu.
+`O PROGRAMIE` w nagłówku pokazuje wersję, autora i licencję.
 
 ## Pierwsze kroki
 
@@ -100,6 +101,15 @@ aconnect improwizator-arp:arp  <klient>:<port>
 pw-link -o | grep improwizator
 pw-link 'Midi-Bridge:improwizator-pad:pad' '<syntezator>:<wejście-midi>'
 ```
+
+**Z aplikacji:** `PORTY MIDI` w nagłówku panelu otwiera okno wyjść MIDI. Dla PAD, BASS i ARP wybierz
+port wirtualny (domyślnie, łączony ręcznie jak wyżej) albo istniejący port MIDI systemu (interfejs
+USB-MIDI, wejście syntezatora programowego), z którym aplikacja połączy się sama. `Odśwież` wczytuje
+listę portów ponownie. Wybór można zmienić tylko po zatrzymaniu, działa od następnego START; otwierane
+są ponownie tylko zmienione wyjścia. Gdy wybranego portu przy START nie ma, wyjście używa portu
+wirtualnego, a wyświetlacz o tym informuje. Wybór nie jest zapisywany między uruchomieniami.
+
+![Okno wyjść MIDI](docs/img/midi-ports.png)
 
 **Demo jedną komendą:** `scripts/demo.sh` buduje aplikację, uruchamia trzy instancje darmowego
 syntezatora Helm (LV2 przez `jalv`) i łączy MIDI oraz audio. Wymaga PipeWire z wireplumberem,
