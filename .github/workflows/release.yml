@@ -21,7 +21,7 @@ jobs:
     # Debian 12 keeps the glibc requirement at 2.35, so the binaries run on Ubuntu 22.04 and newer.
     container: rust:1-bookworm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: |
           apt-get update -qq
           apt-get install -y -qq libasound2-dev pkg-config python3 cmake g++ git
@@ -35,7 +35,7 @@ jobs:
       - name: VST3 validator
         run: scripts/ci-vst3-validator.sh target/bundled/Improwizator.vst3
       - run: scripts/package-release.sh linux
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: linux
           path: dist/*.tar.gz
@@ -46,14 +46,14 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test -p impro-core -p impro-engine -p impro-model -p impro-plugin -p impro-vst3 --no-fail-fast
       - run: scripts/bundle-vst3.sh
       - name: VST3 validator
         run: scripts/ci-vst3-validator.sh target/bundled/Improwizator.vst3
       - run: scripts/package-release.sh windows
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: windows
           path: dist/*.zip
@@ -63,7 +63,7 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-apple-darwin, aarch64-apple-darwin
@@ -73,7 +73,7 @@ jobs:
       - name: VST3 validator
         run: scripts/ci-vst3-validator.sh target/bundled/Improwizator.vst3
       - run: scripts/package-release.sh macos
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: macos
           path: dist/*.zip
@@ -86,7 +86,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ github.ref_name }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           path: dist
           merge-multiple: true

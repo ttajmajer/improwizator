@@ -56,25 +56,27 @@ unsafe extern "C" fn map_uri(handle: *mut c_void, uri: *const c_char) -> u32 {
 }
 
 /// Path of the plugin library; `cargo test` does not rebuild a cdylib, so build it (a no-op when
-/// current) once per test process.
+/// current) once per test process and take the path Cargo reports, whatever the target layout.
 pub fn plugin_path() -> PathBuf {
-    static BUILT: std::sync::Once = std::sync::Once::new();
-    let exe = std::env::current_exe().unwrap();
-    let dir = exe.parent().and_then(|deps| deps.parent()).unwrap();
-    BUILT.call_once(|| {
+    static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
         let mut build = std::process::Command::new(env!("CARGO"));
-        build.args(["build", "-p", "impro-lv2"]);
-        if dir.ends_with("release") {
+        build.args(["build", "-p", "impro-lv2", "--message-format=json"]);
+        if !cfg!(debug_assertions) {
             build.arg("--release");
         }
-        assert!(
-            build.status().unwrap().success(),
-            "building the plugin failed"
-        );
-    });
-    let so = dir.join("libimpro_lv2.so");
-    assert!(so.exists(), "{} not built", so.display());
-    so
+        let out = build.output().unwrap();
+        assert!(out.status.success(), "building the plugin failed");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let so = stdout
+            .lines()
+            .filter(|l| l.contains("\"compiler-artifact\""))
+            .flat_map(|l| l.split('"'))
+            .find(|s| s.ends_with("libimpro_lv2.so"))
+            .expect("cargo reported no libimpro_lv2.so");
+        PathBuf::from(so)
+    })
+    .clone()
 }
 
 pub fn load() -> *const Descriptor {

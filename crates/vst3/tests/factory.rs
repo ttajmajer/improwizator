@@ -309,7 +309,8 @@ impl Rig {
             let params = ComWrapper::new(ParamChanges(queues));
             let params_ptr = params.to_com_ptr::<IParameterChanges>().unwrap();
             let mut ctx: ProcessContext = std::mem::zeroed();
-            ctx.state = ProcessContext_::StatesAndFlags_::kTempoValid
+            // The flag constants are u32 on Linux/macOS but i32 on Windows.
+            ctx.state = (ProcessContext_::StatesAndFlags_::kTempoValid
                 | ProcessContext_::StatesAndFlags_::kProjectTimeMusicValid
                 | ProcessContext_::StatesAndFlags_::kBarPositionValid
                 | ProcessContext_::StatesAndFlags_::kTimeSigValid
@@ -317,7 +318,7 @@ impl Rig {
                     ProcessContext_::StatesAndFlags_::kPlaying
                 } else {
                     0
-                };
+                }) as _;
             ctx.tempo = TEMPO;
             ctx.sampleRate = SR;
             ctx.projectTimeMusic = host.pos;
