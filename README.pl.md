@@ -36,6 +36,10 @@ podąża za bieżącym akordem, więc wszystko zostaje w tonacji.
 
 ## Instalacja
 
+**Gotowe paczki:** pobierz `improwizator-<wersja>-linux-x86_64.tar.gz` ze
+[strony wydań](https://github.com/ttajmajer/improwizator/releases/latest) (aplikacja i wtyczki, glibc 2.35+: Ubuntu 22.04, Debian 12, Fedora 36 lub
+nowsze) i postępuj według `INSTALL.txt` w środku. Budowanie ze źródeł:
+
 Wymagania:
 
 - Linux z sekwencerem ALSA (`/dev/snd/seq`) i sesja graficzna (X11 lub Wayland).
@@ -187,7 +191,8 @@ Pełny opis każdej kontrolki, trybów akceptacji i generatora: [docs/uzytkowani
 
 Poza samodzielną aplikacją Improwizator jest dostępny jako **wtyczka MIDI** dla DAW i hostów
 wtyczek: **VST3** i **CLAP** (jeden build, dwa pakiety: `Improwizator.vst3` i `Improwizator.clap`)
-oraz **LV2** (`improwizator.lv2`, URI `urn:improwizator:plugin`). Na razie tylko Linux x86_64.
+oraz **LV2** (`improwizator.lv2`, URI `urn:improwizator:plugin`). Gotowe paczki: Linux x86_64 (VST3,
+CLAP, LV2), Windows x86_64 i macOS 11+ (VST3, CLAP; universal Apple Silicon/Intel).
 
 Wtyczka generuje tę samą progresję i gra te same trzy części, ale **wysyła wyłącznie MIDI, bez
 dźwięku**. Nie ma własnego GUI: używaj ogólnego panelu parametrów hosta (44 parametry, wszystkie
@@ -195,7 +200,12 @@ automatyzowalne). Cały stan, razem z ziarnem, zapisuje się w projekcie hosta.
 
 ### Instalacja
 
-Budowanie ze źródeł (Rust stable, `python3`), bez `sudo`:
+**Gotowe paczki:** pobierz archiwum dla swojego systemu ze [strony wydań](https://github.com/ttajmajer/improwizator/releases/latest)
+(`linux-x86_64.tar.gz`, `windows-x86_64.zip` albo `macos-universal.zip`) i postępuj według
+`INSTALL.txt` w środku. Wtyczki dla macOS nie są notaryzowane: `INSTALL.txt` podaje polecenie
+`xattr`, które je odblokowuje.
+
+Na Linuksie możesz też zbudować je ze źródeł (Rust stable, `python3`), bez `sudo`:
 
 ```
 scripts/plugin-install.sh
@@ -244,8 +254,9 @@ domyślnymi: [docs/uzytkowanie.md](docs/uzytkowanie.md#9-wtyczki-vst3-clap-lv2).
 
 ### Ograniczenia
 
-- Tylko Linux x86_64; brak własnego GUI (panel parametrów hosta), brak wyjścia audio.
-- Sprawdzone dotąd w Ardour 9.8 (VST3). Pozostałe hosty (Reaper, Bitwig, Qtractor, Carla) nie są
+- Samodzielna aplikacja działa tylko na Linuksie; wtyczka nie ma własnego GUI (panel parametrów hosta), brak wyjścia audio.
+- Sprawdzone dotąd w Ardour 9.8 na Linuksie (VST3 i LV2). Wersje dla Windows i macOS przechodzą
+  walidator VST3 Steinberga, ale nie były jeszcze uruchamiane w DAW. Pozostałe hosty (Reaper, Bitwig, Qtractor, Carla) nie są
   zweryfikowane; w krótkim teście Qtractor załadował wtyczkę, ale nie zaobserwowano MIDI. Lista
   kontrolna dla własnego hosta jest w instrukcji.
 - Port wyjściowy części nie jest wybieralny: jest jedno wyjście MIDI, części rozróżnia kanał.

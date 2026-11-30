@@ -39,6 +39,10 @@ part follows the current chord, so everything stays in key.
 
 ## Installation
 
+**Prebuilt:** download `improwizator-<version>-linux-x86_64.tar.gz` from the
+[releases page](https://github.com/ttajmajer/improwizator/releases/latest) (app and plugins, glibc 2.35+: Ubuntu 22.04, Debian 12, Fedora 36 or
+newer) and follow `INSTALL.txt` inside. To build from source instead:
+
 Requirements:
 
 - Linux with the ALSA sequencer (`/dev/snd/seq`) and a graphical session (X11 or Wayland).
@@ -192,7 +196,8 @@ Every control, the acceptance modes and the generator in detail: [docs/en/uzytko
 
 Besides the standalone app, Improwizator is available as a **MIDI plugin** for DAWs and plugin
 hosts: **VST3** and **CLAP** (one build, two bundles: `Improwizator.vst3` and `Improwizator.clap`)
-and **LV2** (`improwizator.lv2`, URI `urn:improwizator:plugin`). Currently Linux x86_64 only.
+and **LV2** (`improwizator.lv2`, URI `urn:improwizator:plugin`). Prebuilt for Linux x86_64 (VST3,
+CLAP, LV2), Windows x86_64 and macOS 11+ (VST3, CLAP; universal Apple Silicon/Intel).
 
 The plugin generates the same progression and plays the same three parts, but it **outputs MIDI
 only, no audio**. It has no GUI of its own: use the host's generic parameter panel (44 parameters,
@@ -200,7 +205,12 @@ all automatable). The whole state, including the seed, is saved in the host proj
 
 ### Install
 
-Build from source (Rust stable, `python3`), no `sudo` needed:
+**Prebuilt:** download the archive for your system from the [releases page](https://github.com/ttajmajer/improwizator/releases/latest)
+(`linux-x86_64.tar.gz`, `windows-x86_64.zip` or `macos-universal.zip`) and follow `INSTALL.txt`
+inside. The macOS plugins are not notarized: `INSTALL.txt` shows the one `xattr` command that
+allows them.
+
+On Linux you can also build from source (Rust stable, `python3`), no `sudo` needed:
 
 ```
 scripts/plugin-install.sh
@@ -249,8 +259,9 @@ The full list with ranges and defaults: [docs/en/uzytkowanie.md](docs/en/uzytkow
 
 ### Limitations
 
-- Linux x86_64 only; no custom GUI (the host's parameter panel), no audio output.
-- Tested so far in Ardour 9.8 (VST3). Other hosts (Reaper, Bitwig, Qtractor, Carla) are not verified;
+- The standalone app is Linux-only; no custom plugin GUI (the host's parameter panel), no audio output.
+- Tested so far in Ardour 9.8 on Linux (VST3 and LV2). The Windows and macOS builds pass the
+  Steinberg VST3 validator but have not been tried in a DAW yet. Other hosts (Reaper, Bitwig, Qtractor, Carla) are not verified;
   in a quick test Qtractor loaded the plugin but no MIDI was observed. A checklist for your own
   host is in the guide.
 - The output port of each part is not selectable: there is one MIDI output, parts are told apart by channel.

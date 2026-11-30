@@ -316,7 +316,8 @@ pw-metadata -n settings 0 clock.force-quantum 0     # back to the default
 
 The plugins run the same generator and the same three parts as the app inside a DAW or plugin host.
 They output **MIDI only (no audio)**, have no GUI of their own (use the host's generic parameter
-panel) and follow the host's transport. Linux x86_64 only for now.
+panel) and follow the host's transport. Prebuilt for Linux x86_64 (VST3, CLAP, LV2), Windows x86_64
+and macOS 11+ (VST3, CLAP); see the releases page.
 
 ### Formats and installation
 
@@ -479,7 +480,8 @@ in a quick test. A checklist for your host:
 
 ### Limitations
 
-- Linux x86_64; no GUI of its own; no audio.
+- Windows and macOS builds: validated with the Steinberg VST3 validator, not yet tried in a DAW;
+  no GUI of its own; no audio.
 - Only the Ardour result above has been verified; see the checklist.
 - 4/4 bars assumed; tempo and position come from the host only as far as it provides them.
 - The same dual license as the app (GPL-3.0-only or a commercial license, see `COMMERCIAL.md`).

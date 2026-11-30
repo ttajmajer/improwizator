@@ -313,7 +313,8 @@ pw-metadata -n settings 0 clock.force-quantum 0     # powrót do domyślnego
 
 Wtyczki uruchamiają ten sam generator i te same trzy części co aplikacja, wewnątrz DAW lub hosta wtyczek.
 Wysyłają **wyłącznie MIDI (bez dźwięku)**, nie mają własnego GUI (użyj ogólnego panelu parametrów hosta)
-i podążają za transportem hosta. Na razie tylko Linux x86_64.
+i podążają za transportem hosta. Gotowe paczki: Linux x86_64 (VST3, CLAP, LV2), Windows x86_64
+i macOS 11+ (VST3, CLAP); zob. stronę wydań.
 
 ### Formaty i instalacja
 
@@ -475,7 +476,8 @@ w krótkim teście nie zaobserwowano MIDI. Lista kontrolna dla Twojego hosta:
 
 ### Ograniczenia
 
-- Linux x86_64; brak własnego GUI; brak audio.
+- Wersje dla Windows i macOS: sprawdzone walidatorem VST3 Steinberga, jeszcze nie w DAW;
+  brak własnego GUI; brak audio.
 - Zweryfikowany jest tylko wynik Ardour podany wyżej; zob. lista kontrolna.
 - Zakładane takty 4/4; tempo i pozycja pochodzą z hosta tylko w zakresie, w jakim je podaje.
 - Ta sama podwójna licencja co aplikacja (GPL-3.0-only albo licencja komercyjna, zob. `COMMERCIAL.md`).
