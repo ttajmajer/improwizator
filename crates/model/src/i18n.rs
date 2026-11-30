@@ -175,6 +175,10 @@ messages! {
     ErrEngineStopped => "The MIDI thread has ended", "Wątek MIDI zakończył pracę";
     ErrRejected => "The engine rejected a command (route or parts)",
         "Silnik odrzucił polecenie (trasa lub części)";
+    ErrTimeSignature => "Host meter is not 4/4: bars stay four quarter notes",
+        "Metrum hosta inne niż 4/4: takt nadal ma cztery ćwierćnuty";
+    ErrWaitingForPlan => "No progression ready yet: the start moves to a later bar",
+        "Progresja jeszcze niegotowa: start przesuwa się na dalszy takt";
 
     TipTempo => "Tempo: drag or scroll; double-click = 120",
         "Tempo: przeciągnij lub kółko; podwójne kliknięcie = 120";
@@ -332,6 +336,10 @@ pub enum Notice {
     EngineStopped,
     Rejected,
     Plan(PlanError),
+    /// Plugin: the host time signature is not four quarter notes long.
+    TimeSignature,
+    /// Plugin: the host plays but no plan was ready at the last bar boundary.
+    WaitingForPlan,
 }
 
 impl Notice {
@@ -343,6 +351,8 @@ impl Notice {
             Notice::EngineStopped => Msg::ErrEngineStopped.text(lang).to_string(),
             Notice::Rejected => Msg::ErrRejected.text(lang).to_string(),
             Notice::Plan(e) => e.message(),
+            Notice::TimeSignature => Msg::ErrTimeSignature.text(lang).to_string(),
+            Notice::WaitingForPlan => Msg::ErrWaitingForPlan.text(lang).to_string(),
         }
     }
 }

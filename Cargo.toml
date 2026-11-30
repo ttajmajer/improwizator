@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/engine", "crates/midi", "crates/app", "crates/model", "crates/lv2", "crates/vst3", "crates/plugin"]
+members = ["crates/core", "crates/engine", "crates/midi", "crates/app", "crates/ui", "crates/model", "crates/lv2", "crates/vst3", "crates/plugin"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 license = "GPL-3.0-only"
 authors = ["Tomasz Tajmajer"]

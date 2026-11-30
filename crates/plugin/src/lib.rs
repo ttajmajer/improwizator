@@ -24,7 +24,7 @@ pub mod processor;
 pub mod state;
 pub mod sync;
 
-pub use builder::{build_engine_plan, BuildError, Builder, PluginCore, Status};
+pub use builder::{build_engine_plan, BuildError, Builder, Feedback, Monitor, PluginCore, Status};
 pub use host::{Block, MidiEvent, Transport};
 pub use outbox::{Outbox, Sent};
 pub use processor::{Processor, DRIFT_THRESHOLD_BEATS, JUMP_THRESHOLD_BEATS};

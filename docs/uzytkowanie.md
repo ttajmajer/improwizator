@@ -332,8 +332,10 @@ pw-metadata -n settings 0 clock.force-quantum 0     # powrót do domyślnego
 ## 9. Wtyczki (VST3, CLAP, LV2)
 
 Wtyczki uruchamiają ten sam generator i te same trzy części co aplikacja, wewnątrz DAW lub hosta wtyczek.
-Wysyłają **wyłącznie MIDI (bez dźwięku)**, nie mają własnego GUI (użyj ogólnego panelu parametrów hosta)
-i podążają za transportem hosta. Gotowe paczki: Linux x86_64 (VST3, CLAP, LV2), Windows x86_64
+Wysyłają **wyłącznie MIDI (bez dźwięku)** i podążają za transportem hosta. VST3 i CLAP otwierają jako
+edytor ten sam panel co aplikacja (bez START/STOP, PANIC i MIDI PORTS; TEMPO pokazuje tempo hosta);
+każda zmiana na panelu jest zmianą parametru hosta (zapisuje się jako automatyka). LV2 nie ma własnego
+GUI: użyj ogólnego panelu parametrów hosta. Gotowe paczki: Linux x86_64 (VST3, CLAP, LV2), Windows x86_64
 i macOS 11+ (VST3, CLAP); zob. stronę wydań.
 
 ### Formaty i instalacja

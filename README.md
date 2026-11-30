@@ -210,8 +210,14 @@ and **LV2** (`improwizator.lv2`, URI `urn:improwizator:plugin`). Prebuilt for Li
 CLAP, LV2), Windows x86_64 and macOS 11+ (VST3, CLAP; universal Apple Silicon/Intel).
 
 The plugin generates the same progression and plays the same three parts, but it **outputs MIDI
-only, no audio**. It has no GUI of its own: use the host's generic parameter panel (44 parameters,
-all automatable). The whole state, including the seed, is saved in the host project.
+only, no audio**. The VST3 and CLAP plugins open the app's front panel as their editor: every
+edit is a host parameter change (recorded as automation), and automation moves the panel. START,
+STOP, PANIC and MIDI PORTS are left out (the plugin follows the host transport and the host routes
+its MIDI), and the TEMPO knob shows the host tempo. The LV2 plugin has no GUI of its own: use the
+host's generic parameter panel. All 44 parameters are automatable in every format. The whole
+state, including the seed, the editor language and size, is saved in the host project.
+
+![The panel as the VST3 editor in Ardour](docs/img/plugin-editor.png)
 
 ### Install
 

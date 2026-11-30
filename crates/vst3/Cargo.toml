@@ -8,8 +8,13 @@ name = "impro_vst3"
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
-nice-plug = { version = "=0.4.2", default-features = false, features = ["vst3"] }
+nice-plug = { version = "=0.4.2", default-features = false, features = ["vst3", "editor"] }
 impro-plugin = { path = "../plugin" }
+impro-model = { path = "../model" }
+impro-engine = { path = "../engine" }
+impro-ui = { path = "../ui" }
+nice-plug-egui = { version = "=0.6.0" }
+egui = { version = "=0.37.0", default-features = false }
 
 [features]
 stereo-out = []

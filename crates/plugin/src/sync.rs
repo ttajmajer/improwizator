@@ -5,7 +5,8 @@
 //! build plans, so a small thread polls a [`ParamSource`] every [`TICK`], forwards each changed
 //! value to [`Builder::set_param`], pushes a newly loaded state through [`Builder::set_state`],
 //! publishes a seed drawn by the Randomize seed trigger back into the source (so the host project
-//! saves it) and calls [`Builder::maintain`].
+//! saves it), passes on a seed set in a UI ([`ParamSource::take_seed_request`]) and calls
+//! [`Builder::maintain`].
 //!
 //! A source tells a whole new state from single edits by its generation counter, which is odd
 //! while a state is being written and moves on by two for each state. Triggers either show up as
@@ -36,6 +37,12 @@ pub trait ParamSource {
     /// Rising edges of the trigger at `index` counted by the source; `None` when the trigger is
     /// read as a plain value instead.
     fn trigger_count(&self, _index: usize) -> Option<u64> {
+        None
+    }
+
+    /// A seed set by a UI since the last call (the seed is not a host parameter); `None` when
+    /// there is none.
+    fn take_seed_request(&self) -> Option<u64> {
         None
     }
 
@@ -166,6 +173,9 @@ impl ParamSync {
                 builder.set_param(spec.id, value);
             }
         }
+        if let Some(seed) = source.take_seed_request() {
+            builder.set_seed(seed);
+        }
         // after the values, so that Apply sends the edits made before it
         for (i, spec) in PARAMS.iter().enumerate() {
             let (Some(count), Some(action)) = (source.trigger_count(i), spec.trigger_action())
@@ -188,6 +198,8 @@ impl ParamSync {
     }
 
     fn adopt(&mut self, builder: &mut Builder, source: &impl ParamSource) {
+        // the snapshot already holds a requested seed; a loaded state replaces it
+        let _ = source.take_seed_request();
         let state = source.snapshot();
         if *builder.state() != state {
             builder.set_state(state);
@@ -285,6 +297,46 @@ mod tests {
         assert_eq!(source.seed(), drawn, "the new seed is published back");
         sync.tick(&mut builder, &source);
         assert_eq!(builder.state().setup.params.seed, drawn, "fires once");
+    }
+
+    /// Atomic parameters plus a UI seed request.
+    struct WithSeedRequest {
+        params: AtomicParams,
+        request: std::cell::Cell<Option<u64>>,
+    }
+
+    impl ParamSource for WithSeedRequest {
+        fn generation(&self) -> u64 {
+            self.params.generation()
+        }
+        fn value(&self, index: usize) -> f64 {
+            self.params.value(index)
+        }
+        fn seed(&self) -> u64 {
+            self.params.seed()
+        }
+        fn set_seed(&self, seed: u64) {
+            self.params.set_seed(seed)
+        }
+        fn take_seed_request(&self) -> Option<u64> {
+            self.request.take()
+        }
+    }
+
+    #[test]
+    fn a_requested_seed_reaches_the_builder_once() {
+        let source = WithSeedRequest {
+            params: AtomicParams::new(&PluginState::default()),
+            request: Default::default(),
+        };
+        let (mut builder, _processor) = PluginCore::new(source.snapshot());
+        let mut sync = ParamSync::new(&mut builder, &source);
+        source.request.set(Some(1234));
+        sync.tick(&mut builder, &source);
+        assert_eq!(builder.state().setup.params.seed, 1234);
+        assert_eq!(source.seed(), 1234);
+        sync.tick(&mut builder, &source);
+        assert_eq!(source.request.get(), None);
     }
 
     #[test]

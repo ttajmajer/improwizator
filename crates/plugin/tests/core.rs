@@ -587,3 +587,49 @@ fn reset_flushes_and_restarts_on_the_next_bar() {
         .unwrap();
     assert_eq!(next.0, 2 * BAR_120);
 }
+
+#[test]
+fn the_monitor_follows_position_queue_waiting_changes_and_host_tempo() {
+    let mut rig = Rig::new(with_accept(1.0), 0.0);
+    let monitor = rig.builder.monitor();
+    assert_eq!(monitor.feedback().host_tempo, None, "no block yet");
+    rig.run_until_sample(3 * BAR_120 + BEAT_120, 480);
+    let fb = monitor.feedback();
+    assert!(fb.status.playing);
+    assert_eq!(fb.bar, 3);
+    assert_eq!(fb.chord_index, rig.proc.engine_state().chord_index);
+    assert_eq!(fb.host_tempo, Some(120.0));
+    assert!(!fb.replacement_queued);
+
+    // "From sequence": the new key is queued in the engine until bar 8
+    rig.builder.set_param(KEY, 7.0);
+    rig.step(480);
+    assert!(monitor.feedback().replacement_queued);
+    rig.run_until_sample(8 * BAR_120 + BEAT_120, 480);
+    let fb = monitor.feedback();
+    assert!(!fb.replacement_queued);
+    assert_eq!(fb.bar, 8);
+
+    // "From sequence + Apply": the change waits for the trigger
+    rig.builder.set_param(ACCEPT, 2.0);
+    rig.builder.set_param(KEY, 2.0);
+    assert!(monitor.feedback().status.changes_waiting);
+    rig.builder.set_param(APPLY, 1.0);
+    assert!(!monitor.feedback().status.changes_waiting);
+
+    rig.host.transport = false;
+    rig.step(480);
+    let fb = monitor.feedback();
+    assert_eq!(fb.host_tempo, None);
+    assert!(!fb.status.playing);
+}
+
+#[test]
+fn a_seed_set_in_a_ui_follows_the_accept_mode() {
+    let mut rig = Rig::new(with_accept(2.0), 0.0);
+    rig.run_until_sample(BAR_120 + BEAT_120, 480);
+    let seed = rig.builder.state().setup.params.seed;
+    rig.builder.set_seed(seed ^ 0xFF);
+    assert_eq!(rig.builder.state().setup.params.seed, seed ^ 0xFF);
+    assert!(rig.builder.status().changes_waiting, "waits for Apply");
+}

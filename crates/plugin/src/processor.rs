@@ -56,7 +56,9 @@ use impro_engine::{
     RetiredPlan, Route, State, Timed, BEATS_PER_BAR, MAX_BPM, MIN_BPM,
 };
 
-use crate::handoff::{slot, Shared, FLAG_TIME_SIG_WARNING, FLAG_WAITING_FOR_PLAN};
+use crate::handoff::{
+    slot, Shared, FLAG_REPLACEMENT_QUEUED, FLAG_TIME_SIG_WARNING, FLAG_WAITING_FOR_PLAN,
+};
 use crate::host::{Block, MidiEvent, Transport};
 
 /// Largest difference, in quarter notes, between the host position at a block start and the
@@ -429,6 +431,8 @@ impl Processor {
         emit: &mut impl FnMut(MidiEvent),
     ) {
         self.warning = transport.is_some_and(|t| odd_signature(t.time_sig));
+        self.shared
+            .set_host_tempo(transport.and_then(|t| t.tempo_bpm));
         let Some(t) = transport.filter(|t| t.playing) else {
             if self.run != Run::Idle {
                 self.stop(now, emit);
@@ -622,7 +626,12 @@ impl Processor {
         if self.waiting_for_plan {
             flags |= FLAG_WAITING_FOR_PLAN;
         }
+        let state = self.engine.state();
+        if state.pending_replace {
+            flags |= FLAG_REPLACEMENT_QUEUED;
+        }
         self.shared.set_flags(flags);
+        self.shared.set_position(state.bar, state.chord_index);
     }
 }
 

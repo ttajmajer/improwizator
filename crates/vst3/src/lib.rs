@@ -21,20 +21,26 @@
 //! The plugin has no audio ports. With the `stereo-out` feature it gets a silent stereo output
 //! instead, for hosts that do not load an instrument without audio outputs.
 
+pub mod editor;
 pub mod outbox;
 pub mod params;
 
+use editor::{EditorApp, EditorLink};
 use impro_plugin::{
     Block, Builder, BuilderThread, MidiEvent, PluginCore, Processor, Transport as CoreTransport,
 };
 use nice_plug::context::process::SendEventError;
+use nice_plug::editor::dpi::LogicalSize;
 use nice_plug::prelude::*;
+use nice_plug_egui::{create_egui_editor, EguiEditor, EguiEditorState, EguiNiceSettings};
 use outbox::{to_note_event, Outbox, Sent};
 use params::ImproParams;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub struct Improwizator {
     params: Arc<ImproParams>,
+    /// What the editor reads: the parameters and the core's feedback.
+    link: Arc<EditorLink>,
     processor: Processor,
     /// The builder while its thread is not running.
     builder: Option<Builder>,
@@ -46,8 +52,13 @@ impl Default for Improwizator {
     fn default() -> Self {
         let params = Arc::new(ImproParams::default());
         let (builder, processor) = PluginCore::new(params.snapshot());
+        let link = Arc::new(EditorLink {
+            params: params.clone(),
+            monitor: Mutex::new(builder.monitor()),
+        });
         Self {
             params,
+            link,
             processor,
             builder: Some(builder),
             thread: None,
@@ -108,19 +119,35 @@ fn send_to(context: &mut impl ProcessContext<Improwizator>, e: MidiEvent) -> Sen
 impl Plugin for Improwizator {
     const NAME: &'static str = "Improwizator";
     const VENDOR: &'static str = "Improwizator";
-    const URL: &'static str = "https://example.invalid/improwizator";
-    const EMAIL: &'static str = "noreply@example.invalid";
+    const URL: &'static str = "https://github.com/ttajmajer/improwizator";
+    const EMAIL: &'static str = "";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = Self::LAYOUTS;
     const MIDI_OUTPUT: MidiConfig = MidiConfig::MidiCCs;
 
-    type Editor = ();
+    type Editor = EguiEditor<EditorApp>;
     type SysExMessage = ();
     type BackgroundTask = ();
 
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
+    }
+
+    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
+        let (width, height) = editor::initial_size(&self.params);
+        let [min_w, min_h] = impro_ui::panel::MIN_WINDOW;
+        let settings = EguiNiceSettings::new()
+            .with_tile("Improwizator")
+            .with_resize_hint(
+                ResizeHint::resizable().with_min_logical_size(LogicalSize::new(min_w, min_h)),
+            );
+        create_egui_editor(
+            EguiEditorState::from_size(LogicalSize::new(width, height), 1.0),
+            nice_plug_egui::RepaintNotifier::new(),
+            settings,
+            EditorApp::new(self.link.clone()),
+        )
     }
 
     fn activate(
@@ -138,6 +165,9 @@ impl Plugin for Improwizator {
                 // the previous builder thread died: start over with a fresh core
                 let (builder, processor) = PluginCore::new(self.params.snapshot());
                 self.processor = processor;
+                if let Ok(mut monitor) = self.link.monitor.lock() {
+                    *monitor = builder.monitor();
+                }
                 builder
             }
         };

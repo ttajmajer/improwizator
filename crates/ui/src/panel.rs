@@ -26,10 +26,10 @@ pub const MAIN_W: f32 = 738.0;
 const MAIN_ORIGIN_X: f32 = 24.0;
 
 /// Bars per chord offered in the harmony section, in the order of [`Layout::chord_bars`].
-pub const CHORD_BARS: [midi::ChordBars; 3] = [
-    midi::ChordBars::One,
-    midi::ChordBars::Two,
-    midi::ChordBars::Four,
+pub const CHORD_BARS: [impro_engine::ChordBars; 3] = [
+    impro_engine::ChordBars::One,
+    impro_engine::ChordBars::Two,
+    impro_engine::ChordBars::Four,
 ];
 
 /// Axis-aligned rectangle in panel units.
@@ -745,8 +745,8 @@ mod tests {
 
     #[test]
     fn display_shows_the_notes_the_engine_plays_in_each_part() {
+        use impro_engine::{Rate, Rhythm, BASS_ROUTE, PAD_ROUTE};
         use impro_model::logic_parts::PartLine;
-        use midi::{Rate, Rhythm, BASS_ROUTE, PAD_ROUTE};
         let s = Setup::default();
         let line = |notes: &[u8], route, rhythm| PartLine {
             notes: notes.to_vec(),
@@ -763,16 +763,16 @@ mod tests {
                 Rhythm::Steps {
                     rate: Rate::Eighth,
                     gate_permille: 600,
-                    accent: midi::Accent::Flat,
+                    accent: impro_engine::Accent::Flat,
                 },
             )),
             arp: Some(line(
                 &[60, 64, 67, 60, 64, 67, 72, 76, 79],
-                midi::ARP_ROUTE,
+                impro_engine::ARP_ROUTE,
                 Rhythm::Steps {
                     rate: Rate::Sixteenth,
                     gate_permille: 500,
-                    accent: midi::Accent::Flat,
+                    accent: impro_engine::Accent::Flat,
                 },
             )),
             rejected: 0,

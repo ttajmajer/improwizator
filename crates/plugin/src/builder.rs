@@ -28,7 +28,9 @@ use impro_engine::{Cmd, Plan};
 use impro_model::accept::AcceptMode;
 use impro_model::logic_parts::{build_plan, needs_restart, PlanError};
 
-use crate::handoff::{Shared, FLAG_TIME_SIG_WARNING, FLAG_WAITING_FOR_PLAN, LIVE_IDS, SPARES};
+use crate::handoff::{
+    Shared, FLAG_REPLACEMENT_QUEUED, FLAG_TIME_SIG_WARNING, FLAG_WAITING_FOR_PLAN, LIVE_IDS, SPARES,
+};
 use crate::params::{is_rising_edge, param_by_id, TriggerAction};
 use crate::processor::Processor;
 use crate::state::PluginState;
@@ -101,6 +103,45 @@ pub struct Status {
     pub changes_waiting: bool,
 }
 
+/// What a UI shows about the running core, read from any thread without locks.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Feedback {
+    pub status: Status,
+    /// Bar the engine plays, counted from its start; 0 when stopped.
+    pub bar: u64,
+    /// Index of the chord the engine plays in its progression; 0 when stopped.
+    pub chord_index: usize,
+    /// A replacement waits in the engine for its bar or sequence start.
+    pub replacement_queued: bool,
+    /// Tempo the host gave with the last block, if any.
+    pub host_tempo: Option<f64>,
+}
+
+/// A read-only view of a core's feedback for a UI thread ([`Builder::monitor`]).
+#[derive(Clone)]
+pub struct Monitor {
+    shared: Arc<Shared>,
+}
+
+impl Monitor {
+    pub fn feedback(&self) -> Feedback {
+        let flags = self.shared.flags();
+        let (bar, chord_index) = self.shared.position();
+        Feedback {
+            status: Status {
+                playing: self.shared.playing(),
+                time_signature_warning: flags & FLAG_TIME_SIG_WARNING != 0,
+                waiting_for_plan: flags & FLAG_WAITING_FOR_PLAN != 0,
+                changes_waiting: self.shared.changes_waiting(),
+            },
+            bar,
+            chord_index,
+            replacement_queued: flags & FLAG_REPLACEMENT_QUEUED != 0,
+            host_tempo: self.shared.host_tempo(),
+        }
+    }
+}
+
 /// Non-real-time half of the plugin core; see the module documentation.
 pub struct Builder {
     shared: Arc<Shared>,
@@ -117,6 +158,23 @@ pub struct Builder {
 impl Builder {
     pub fn state(&self) -> &PluginState {
         &self.state
+    }
+
+    /// A handle a UI thread uses to follow this core.
+    pub fn monitor(&self) -> Monitor {
+        Monitor {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    /// Sets the seed (a seed typed in a UI); like a parameter edit, it follows the accept mode.
+    pub fn set_seed(&mut self, seed: u64) {
+        if seed == self.state.setup.params.seed {
+            return;
+        }
+        let before = self.state.clone();
+        self.state.setup.params.seed = seed;
+        self.changed(&before);
     }
 
     /// Current value of parameter `id`; `None` for an unknown id.
@@ -217,11 +275,13 @@ impl Builder {
         if self.dirty && !waits {
             self.publish_current();
         }
+        self.shared.set_changes_waiting(self.dirty);
     }
 
     /// Builds the current settings and hands the plan to the processor.
     fn publish_current(&mut self) {
         self.dirty = false;
+        self.shared.set_changes_waiting(false);
         let plan = match build_engine_plan(&self.state) {
             Ok(plan) => plan,
             Err(e) => {

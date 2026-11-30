@@ -2,23 +2,23 @@
 //! to the setup. Structural edits (chord type, rhythm, ...) wait in the accept modes with the
 //! rest of the setup; mute, route, velocity and gate act at once (see `logic_parts`).
 
-use eframe::egui::{self, Id};
+use egui::Id;
 use impro_core::{ArpRestart, BassTrigger, ChordType, Lead, Voicing, OCTAVES, RATCHETS};
-use midi::PartId;
+use impro_engine::PartId;
 
+use crate::front::{Draw, UiAction};
 use crate::panel::{blink, norm, short_chord_type_label, StepAccumulator, R};
 use crate::panel_parts::{
     KnobPlate, PortField, FOLLOW_LABEL_SIZE, MUTE_LABEL_SIZE, RHYTHM_LABEL_SIZE, ROW_LABEL_SIZE,
 };
 use crate::widgets::{Btn, Gfx, KnobOut, LedPos, Ring};
-use crate::App;
-use impro_model::i18n::{self, Msg, Notice};
+use impro_model::i18n::{self, Msg};
 use impro_model::logic::{ending_label, style_label, GenKnob, ENDINGS, STYLES};
 use impro_model::logic_parts::{
     arp_pattern_label, arp_patterns, bass_notes_label, channel_text, inversion_label,
     next_inversion, note_name, port_text, rate_label, trigger_label, voicing_label, ArpParams,
-    BassParams, PadParams, PlanError, RouteField, ARP_RATES, BASS_NOTE_SETS, BASS_OCTAVE_MAX,
-    BASS_OCTAVE_MIN, BASS_RHYTHMS, GATE_MAX, GATE_MIN, PAD_RHYTHMS, POSITION_MAX, POSITION_MIN,
+    BassParams, PadParams, RouteField, ARP_RATES, BASS_NOTE_SETS, BASS_OCTAVE_MAX, BASS_OCTAVE_MIN,
+    BASS_RHYTHMS, GATE_MAX, GATE_MIN, PAD_RHYTHMS, POSITION_MAX, POSITION_MIN,
 };
 use impro_model::pending::{choice_led, Led, Pending, BLINK_PERIOD};
 
@@ -35,7 +35,7 @@ struct Key<'a> {
 /// Lamp of an on/off key: it blinks while the change waits.
 fn toggle_led(g: &Gfx, on: bool, waiting: bool) -> f32 {
     if waiting {
-        App::level(g, Led::Blink)
+        Draw::level(g, Led::Blink)
     } else {
         f32::from(u8::from(on))
     }
@@ -99,7 +99,7 @@ fn knob(ui: &mut egui::Ui, g: &Gfx, frame: &impl KnobPlate, k: Knob) -> KnobOut 
     out
 }
 
-impl App {
+impl Draw<'_> {
     /// A waiting ring alternates between the value picked and the value that plays.
     fn show_new(g: &Gfx, pend: &Pending) -> bool {
         !pend.waiting || blink(g.time, BLINK_PERIOD)
@@ -131,25 +131,17 @@ impl App {
                     .on_hover_text(i18n::route_tip(i18n::lang(), name, label))
                     .clicked()
                 {
-                    match self.setup.step_route(part, which, delta) {
-                        Ok(()) => self.clear_route_message(),
-                        Err(e) => self.message = Some(Notice::Plan(PlanError::Route(e))),
-                    }
+                    let stepped = self.setup.step_route(part, which, delta);
+                    self.actions.push(UiAction::RouteStepped(stepped));
                 }
             }
-        }
-    }
-
-    fn clear_route_message(&mut self) {
-        if matches!(self.message, Some(Notice::Plan(PlanError::Route(_)))) {
-            self.message = None;
         }
     }
 
     pub(crate) fn pad_plate(&mut self, ui: &mut egui::Ui, g: &Gfx, pend: &Pending) {
         let plate = self.parts_layout.pad;
         let f = plate.frame;
-        let active: Option<PadParams> = self.playing.active().map(|s| s.pad);
+        let active: Option<PadParams> = self.active.map(|s| s.pad);
         let show_new = Self::show_new(g, pend);
         let default = PadParams::default();
         g.plate(f.plate);
@@ -327,7 +319,7 @@ impl App {
     pub(crate) fn bass_plate(&mut self, ui: &mut egui::Ui, g: &Gfx, pend: &Pending) {
         let plate = self.parts_layout.bass;
         let f = plate.frame;
-        let active: Option<BassParams> = self.playing.active().map(|s| s.bass);
+        let active: Option<BassParams> = self.active.map(|s| s.bass);
         let show_new = Self::show_new(g, pend);
         let default = BassParams::default();
         g.plate(f.plate);
@@ -493,11 +485,11 @@ impl App {
     }
 }
 
-impl App {
+impl Draw<'_> {
     pub(crate) fn arp_plate(&mut self, ui: &mut egui::Ui, g: &Gfx, pend: &Pending) {
         let plate = self.parts_layout.arp;
         let f = plate.frame;
-        let active: Option<ArpParams> = self.playing.active().map(|s| s.arp);
+        let active: Option<ArpParams> = self.active.map(|s| s.arp);
         let show_new = Self::show_new(g, pend);
         let default = ArpParams::default();
         g.plate(f.plate);
@@ -703,10 +695,10 @@ fn wheel_over_row(ui: &egui::Ui, g: &Gfx, id: Id, keys: &[R]) -> i32 {
     })
 }
 
-impl App {
+impl Draw<'_> {
     pub(crate) fn generator_plate(&mut self, ui: &mut egui::Ui, g: &Gfx, pend: &Pending) {
         let plate = self.parts_layout.generator;
-        let active = self.playing.active().map(|s| s.params.clone());
+        let active = self.active.map(|s| s.params.clone());
         let show_new = Self::show_new(g, pend);
         g.plate(plate.plate);
         g.plate_title(plate.title, "GENERATOR");

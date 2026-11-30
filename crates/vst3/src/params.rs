@@ -9,16 +9,23 @@
 //! `impro-state v1` blob. On load the blob is parsed and its values are pushed into the
 //! host-visible parameters; the seed, which is not a parameter, is kept next to them.
 
+use impro_model::i18n::{self, Lang};
 use impro_plugin::{ParamKind, ParamSource, ParamSpec, PluginState, PARAMS};
 use nice_plug::params::persist::{deserialize_field, serialize_field};
 use nice_plug::params::InternalParamMut;
 use nice_plug::prelude::*;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Key of the persisted field that holds the `impro-state` blob.
 pub const STATE_FIELD: &str = "impro-state";
+
+/// Key of the persisted field with the editor language (`"en"` or `"pl"`).
+pub const LANG_FIELD: &str = "editor-lang";
+
+/// Key of the persisted field with the editor size in logical points (`[width, height]`).
+pub const SIZE_FIELD: &str = "editor-size";
 
 /// Gate parameters move in steps of 5% of a step (50 per mille); the table only clamps them.
 pub const GATE_STEP_PERMILLE: f64 = 50.0;
@@ -153,13 +160,20 @@ fn group_of(spec: &ParamSpec) -> &'static str {
     }
 }
 
-/// All parameters of the plugin plus the seed, which only lives in the saved state.
+/// All parameters of the plugin plus the seed, which only lives in the saved state, and the
+/// editor settings saved with the project.
 pub struct ImproParams {
     slots: Vec<Slot>,
     seed: AtomicU64,
+    /// A seed set in the editor that the builder has not taken yet.
+    seed_requested: AtomicBool,
     /// Bumped before and after every [`ImproParams::apply_state`]: odd while a state is being
     /// pushed, so a reader can tell a whole new state from single parameter edits.
     generation: AtomicU64,
+    /// Editor language, see [`lang_code`].
+    lang: AtomicU8,
+    /// Editor size in logical points as `f32` bits (width, height); 0 = the default size.
+    editor_size: [AtomicU32; 2],
 }
 
 impl Default for ImproParams {
@@ -168,8 +182,33 @@ impl Default for ImproParams {
         Self {
             slots: PARAMS.iter().map(Slot::new).collect(),
             seed: AtomicU64::new(state.setup.params.seed),
+            seed_requested: AtomicBool::new(false),
             generation: AtomicU64::new(0),
+            lang: AtomicU8::new(lang_code(i18n::detect_from_env())),
+            editor_size: [AtomicU32::new(0), AtomicU32::new(0)],
         }
+    }
+}
+
+fn lang_code(lang: Lang) -> u8 {
+    match lang {
+        Lang::En => 0,
+        Lang::Pl => 1,
+    }
+}
+
+fn lang_of(code: u8) -> Lang {
+    if code == 1 {
+        Lang::Pl
+    } else {
+        Lang::En
+    }
+}
+
+fn lang_name(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "en",
+        Lang::Pl => "pl",
     }
 }
 
@@ -212,6 +251,40 @@ impl ImproParams {
         self.seed.store(seed, Ordering::Relaxed);
     }
 
+    /// A seed set in the editor: shown and saved at once, and passed on to the builder, which
+    /// applies it like a parameter edit.
+    pub fn request_seed(&self, seed: u64) {
+        self.seed.store(seed, Ordering::Relaxed);
+        self.seed_requested.store(true, Ordering::Release);
+    }
+
+    pub fn lang(&self) -> Lang {
+        lang_of(self.lang.load(Ordering::Relaxed))
+    }
+
+    pub fn set_lang(&self, lang: Lang) {
+        self.lang.store(lang_code(lang), Ordering::Relaxed);
+    }
+
+    /// Editor size in logical points saved with the project; `None` before the editor was resized.
+    pub fn editor_size(&self) -> Option<(f32, f32)> {
+        let [w, h] = self
+            .editor_size
+            .each_ref()
+            .map(|a| f32::from_bits(a.load(Ordering::Relaxed)));
+        (w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0).then_some((w, h))
+    }
+
+    pub fn set_editor_size(&self, width: f32, height: f32) {
+        self.editor_size[0].store(width.to_bits(), Ordering::Relaxed);
+        self.editor_size[1].store(height.to_bits(), Ordering::Relaxed);
+    }
+
+    /// The parameter at `index` in [`PARAMS`].
+    pub fn ptr(&self, index: usize) -> ParamPtr {
+        self.slots[index].ptr()
+    }
+
     /// The parameter with this table key.
     pub fn by_key(&self, key: &str) -> Option<ParamPtr> {
         PARAMS
@@ -242,6 +315,12 @@ impl ParamSource for ImproParams {
     fn snapshot(&self) -> PluginState {
         ImproParams::snapshot(self)
     }
+
+    fn take_seed_request(&self) -> Option<u64> {
+        self.seed_requested
+            .swap(false, Ordering::Acquire)
+            .then(|| self.seed())
+    }
 }
 
 // SAFETY: the slots are never moved or resized after construction, so the pointers handed to the
@@ -261,10 +340,31 @@ unsafe impl Params for ImproParams {
         if let Ok(json) = serialize_field(&blob) {
             fields.insert(STATE_FIELD.to_string(), json);
         }
+        if let Ok(json) = serialize_field(&lang_name(self.lang())) {
+            fields.insert(LANG_FIELD.to_string(), json);
+        }
+        if let Some(size) = self.editor_size() {
+            if let Ok(json) = serialize_field(&[size.0, size.1]) {
+                fields.insert(SIZE_FIELD.to_string(), json);
+            }
+        }
         fields
     }
 
     fn deserialize_fields(&self, serialized: &BTreeMap<String, String>) {
+        let field = |key: &str| serialized.get(key).map(String::as_str);
+        match field(LANG_FIELD)
+            .and_then(|j| deserialize_field::<String>(j).ok())
+            .as_deref()
+        {
+            Some("en") => self.set_lang(Lang::En),
+            Some("pl") => self.set_lang(Lang::Pl),
+            _ => {}
+        }
+        if let Some([w, h]) = field(SIZE_FIELD).and_then(|j| deserialize_field::<[f32; 2]>(j).ok())
+        {
+            self.set_editor_size(w, h);
+        }
         let Some(json) = serialized.get(STATE_FIELD) else {
             return;
         };

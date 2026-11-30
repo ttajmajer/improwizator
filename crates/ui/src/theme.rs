@@ -1,7 +1,7 @@
 //! Colour palettes of the panel. The screen and the keys stay dark in both variants, like on a
 //! real device; only the faceplate and its engraved text change.
 
-use eframe::egui::Color32;
+use egui::Color32;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {

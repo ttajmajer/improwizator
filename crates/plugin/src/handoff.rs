@@ -15,7 +15,7 @@
 use std::cell::UnsafeCell;
 use std::mem::MaybeUninit;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use impro_engine::{Plan, RetiredPlan};
 
@@ -56,6 +56,8 @@ pub(crate) const LIVE_IDS: [u32; slot::COUNT] = [
 /// Bits of [`Shared::flags`].
 pub(crate) const FLAG_TIME_SIG_WARNING: u32 = 1;
 pub(crate) const FLAG_WAITING_FOR_PLAN: u32 = 2;
+/// A replacement waits in the engine for its bar or sequence start.
+pub(crate) const FLAG_REPLACEMENT_QUEUED: u32 = 4;
 
 pub(crate) struct Shared {
     latest: AtomicPtr<Plan>,
@@ -64,6 +66,13 @@ pub(crate) struct Shared {
     live: [AtomicU32; slot::COUNT],
     playing: AtomicBool,
     flags: AtomicU32,
+    /// Engine bar and chord index, for a UI.
+    bar: AtomicU64,
+    chord_index: AtomicUsize,
+    /// Host tempo of the last block as `f64` bits; NaN when the host gave none.
+    host_tempo: AtomicU64,
+    /// The builder holds changes that wait for the Apply trigger.
+    changes_waiting: AtomicBool,
 }
 
 impl Shared {
@@ -75,6 +84,10 @@ impl Shared {
             live: [const { AtomicU32::new(0) }; slot::COUNT],
             playing: AtomicBool::new(false),
             flags: AtomicU32::new(0),
+            bar: AtomicU64::new(0),
+            chord_index: AtomicUsize::new(0),
+            host_tempo: AtomicU64::new(f64::NAN.to_bits()),
+            changes_waiting: AtomicBool::new(false),
         }
     }
 
@@ -101,6 +114,10 @@ impl Shared {
 
     pub(crate) fn store_live(&self, slot: usize, value: f32) {
         self.live[slot].store(value.to_bits(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_changes_waiting(&self, waiting: bool) {
+        self.changes_waiting.store(waiting, Ordering::Relaxed);
     }
 
     // Processor side.
@@ -139,6 +156,16 @@ impl Shared {
         self.flags.store(flags, Ordering::Relaxed);
     }
 
+    pub(crate) fn set_position(&self, bar: u64, chord_index: usize) {
+        self.bar.store(bar, Ordering::Relaxed);
+        self.chord_index.store(chord_index, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_host_tempo(&self, bpm: Option<f64>) {
+        let bits = bpm.filter(|b| b.is_finite()).unwrap_or(f64::NAN).to_bits();
+        self.host_tempo.store(bits, Ordering::Relaxed);
+    }
+
     // Either side.
 
     pub(crate) fn playing(&self) -> bool {
@@ -147,6 +174,21 @@ impl Shared {
 
     pub(crate) fn flags(&self) -> u32 {
         self.flags.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn changes_waiting(&self) -> bool {
+        self.changes_waiting.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn position(&self) -> (u64, usize) {
+        (
+            self.bar.load(Ordering::Relaxed),
+            self.chord_index.load(Ordering::Relaxed),
+        )
+    }
+
+    pub(crate) fn host_tempo(&self) -> Option<f64> {
+        Some(f64::from_bits(self.host_tempo.load(Ordering::Relaxed))).filter(|b| !b.is_nan())
     }
 }
 

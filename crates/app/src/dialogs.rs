@@ -1,4 +1,4 @@
-//! Windows opened from the header: the choice of MIDI output ports and About.
+//! The window that picks the MIDI output port of each part (opened from the header).
 
 use eframe::egui::{self, Align2, RichText};
 use impro_model::i18n::{self, Msg};
@@ -6,9 +6,6 @@ use midi::{find_port, OutputKind, PortTarget};
 
 /// The outputs the app opens, in port order (the clock port is not used by the app).
 pub const KINDS: [OutputKind; 3] = [OutputKind::Pad, OutputKind::Bass, OutputKind::Arp];
-
-pub const REPOSITORY: &str = "https://github.com/ttajmajer/improwizator";
-pub const AUTHOR: &str = "Tomasz Tajmajer";
 
 pub fn kind_label(kind: OutputKind) -> &'static str {
     match kind {
@@ -160,37 +157,6 @@ impl PortsWindow {
         });
         resp.response.on_disabled_hover_text(Msg::PortsLocked.t());
     }
-}
-
-/// The About window.
-pub fn about(ctx: &egui::Context, open: &mut bool) {
-    egui::Window::new(Msg::AboutTitle.t())
-        .id(egui::Id::unique("about_window"))
-        .open(open)
-        .collapsible(false)
-        .resizable(false)
-        .pivot(Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
-        .show(ctx, |ui| {
-            ui.set_max_width(420.0);
-            ui.heading("Improwizator");
-            ui.label(format!(
-                "{} {}",
-                Msg::AboutVersion.t(),
-                env!("CARGO_PKG_VERSION")
-            ));
-            ui.add_space(6.0);
-            ui.label(Msg::AboutDescription.t());
-            ui.add_space(6.0);
-            ui.label(format!("{}: {AUTHOR}", Msg::AboutAuthor.t()));
-            ui.label(Msg::AboutLicense.t());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!("{}:", Msg::AboutRepository.t()));
-                ui.monospace(REPOSITORY);
-            });
-            ui.add_space(6.0);
-            ui.weak(Msg::AboutLibraries.t());
-        });
 }
 
 #[cfg(test)]

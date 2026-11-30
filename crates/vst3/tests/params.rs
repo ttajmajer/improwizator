@@ -1,5 +1,8 @@
+use impro_model::i18n::Lang;
+use impro_plugin::ParamSource;
 use impro_plugin::{ParamKind, ParamSpec, PluginState, PARAMS};
-use impro_vst3::params::{ImproParams, STATE_FIELD};
+use impro_vst3::editor::param_changes;
+use impro_vst3::params::{ImproParams, LANG_FIELD, SIZE_FIELD, STATE_FIELD};
 use nice_plug::prelude::*;
 use std::collections::{BTreeMap, HashSet};
 
@@ -122,7 +125,7 @@ fn state_round_trips_through_serialize_and_deserialize_fields() {
     assert_eq!(params.snapshot(), state);
 
     let fields = params.serialize_fields();
-    assert_eq!(fields.keys().collect::<Vec<_>>(), [STATE_FIELD]);
+    assert!(fields.contains_key(STATE_FIELD));
 
     let restored = ImproParams::default();
     assert_eq!(restored.snapshot(), PluginState::default());
@@ -184,4 +187,65 @@ fn gates_snap_to_five_percent_steps() {
     let snap = params.snapshot();
     assert_eq!(snap.setup.bass.gate_permille, 350);
     assert_eq!(snap.setup.arp.gate_permille, 850);
+}
+
+#[test]
+fn editor_language_and_size_are_saved_with_the_project() {
+    let params = ImproParams::default();
+    params.set_lang(Lang::Pl);
+    assert_eq!(params.editor_size(), None);
+    assert!(!params.serialize_fields().contains_key(SIZE_FIELD));
+    params.set_editor_size(1300.0, 700.0);
+    let fields = params.serialize_fields();
+    assert!(fields.contains_key(LANG_FIELD) && fields.contains_key(SIZE_FIELD));
+
+    let restored = ImproParams::default();
+    restored.set_lang(Lang::En);
+    restored.deserialize_fields(&fields);
+    assert_eq!(restored.lang(), Lang::Pl);
+    assert_eq!(restored.editor_size(), Some((1300.0, 700.0)));
+
+    // a project saved before the editor existed keeps the defaults
+    let old = BTreeMap::from([(STATE_FIELD.to_string(), fields[STATE_FIELD].clone())]);
+    let plain = ImproParams::default();
+    plain.set_lang(Lang::En);
+    plain.deserialize_fields(&old);
+    assert_eq!(plain.lang(), Lang::En);
+    assert_eq!(plain.editor_size(), None);
+}
+
+#[test]
+fn a_seed_from_the_editor_is_shown_at_once_and_taken_once() {
+    let params = ImproParams::default();
+    assert_eq!(params.take_seed_request(), None);
+    params.request_seed(42);
+    assert_eq!(params.snapshot().setup.params.seed, 42);
+    assert_eq!(params.take_seed_request(), Some(42));
+    assert_eq!(params.take_seed_request(), None);
+}
+
+#[test]
+fn editor_changes_normalize_like_the_host_parameters() {
+    let params = ImproParams::default();
+    let old = PluginState::default();
+    for spec in PARAMS {
+        if spec.trigger_action().is_some() {
+            continue;
+        }
+        let (lo, hi) = spec.range();
+        for value in [lo, hi, (lo + hi) / 2.0] {
+            let mut new = old.clone();
+            spec.set(&mut new, value);
+            for (id, normalized) in param_changes(&old, &new) {
+                assert_eq!(id, spec.id);
+                let plain = spec.get(&new);
+                let host = unsafe { ptr(&params, spec).preview_normalized(plain as f32) };
+                assert!(
+                    (f64::from(host) - normalized).abs() < 1e-5,
+                    "{} = {plain}: editor {normalized}, host {host}",
+                    spec.key
+                );
+            }
+        }
+    }
 }

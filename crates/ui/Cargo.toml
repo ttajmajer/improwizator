@@ -1,0 +1,17 @@
+[package]
+name = "impro-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Improwizator front panel drawn with egui, shared by the desktop app and the plugin editors."
+publish = false
+
+[dependencies]
+impro-core = { path = "../core" }
+impro-engine = { path = "../engine" }
+impro-model = { path = "../model" }
+egui = { version = "=0.37.0", default-features = false, features = ["default_fonts"] }
+
+[dev-dependencies]
+impro-model = { path = "../model", features = ["test-pl"] }
