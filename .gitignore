@@ -7,3 +7,4 @@ graphify-out/.graphify_*
 CLAUDE.md
 .claude/
 graphify-out/
+dist/

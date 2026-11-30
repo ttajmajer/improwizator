@@ -1,0 +1,99 @@
+name: release
+
+# Builds release archives for Linux, Windows and macOS. On a pushed tag v* the archives and SHA256SUMS
+# are attached to the GitHub release of that tag (created if missing). A manual run only keeps them
+# as workflow artifacts.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  VST3SDK_TAG: v3.8.1_build_84
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    # Debian 12 keeps the glibc requirement at 2.35, so the binaries run on Ubuntu 22.04 and newer.
+    container: rust:1-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          apt-get update -qq
+          apt-get install -y -qq libasound2-dev pkg-config python3 cmake g++ git
+      - run: |
+          cargo build -p impro-lv2
+          cargo test --workspace --no-fail-fast
+      - run: |
+          cargo build --release -p app
+          scripts/bundle-vst3.sh
+          crates/lv2/bundle.sh --release target/lv2
+      - name: VST3 validator
+        run: scripts/ci-vst3-validator.sh target/bundled/Improwizator.vst3
+      - run: scripts/package-release.sh linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*.tar.gz
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p impro-core -p impro-engine -p impro-model -p impro-plugin -p impro-vst3 --no-fail-fast
+      - run: scripts/bundle-vst3.sh
+      - name: VST3 validator
+        run: scripts/ci-vst3-validator.sh target/bundled/Improwizator.vst3
+      - run: scripts/package-release.sh windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.zip
+
+  macos:
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin, aarch64-apple-darwin
+      - run: cargo test -p impro-core -p impro-engine -p impro-model -p impro-plugin -p impro-vst3 --no-fail-fast
+      - run: UNIVERSAL=1 scripts/bundle-vst3.sh
+      - run: lipo -archs target/bundled/Improwizator.vst3/Contents/MacOS/Improwizator
+      - name: VST3 validator
+        run: scripts/ci-vst3-validator.sh target/bundled/Improwizator.vst3
+      - run: scripts/package-release.sh macos
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*.zip
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: |
+          cd dist
+          sha256sum improwizator-* > SHA256SUMS
+          cat SHA256SUMS
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "Improwizator ${TAG#v}" --generate-notes
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber improwizator-* SHA256SUMS
