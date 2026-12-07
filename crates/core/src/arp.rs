@@ -16,6 +16,41 @@ pub const OCTAVES: std::ops::RangeInclusive<u8> = 1..=4;
 /// Ratchet range supported by [`ArpConfig::ratchet`].
 pub const RATCHETS: std::ops::RangeInclusive<u8> = 1..=4;
 
+/// Indices (1-based, into the note pool) of the fixed pattern "1-3-2-4".
+pub const PATTERN_1324: [u8; 4] = [1, 3, 2, 4];
+
+const DIR_SALT: u64 = 0xA5A5_1324_D1D1_0042;
+const DIR_MIX: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// Patterns drawn by random direction (`rnd_dir`): UP, DOWN, UP-DN, 1-3-2-4.
+pub const RND_DIRECTIONS: [ArpPattern; 4] = [
+    ArpPattern::Up,
+    ArpPattern::Down,
+    ArpPattern::UpDown,
+    ArpPattern::Custom {
+        steps: [1, 3, 2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        len: 4,
+    },
+];
+
+/// Index into [`RND_DIRECTIONS`] for chord number `ordinal`, uniform over the directions except
+/// `prev` (an index; `None` or out of range = no exclusion). Pure and deterministic.
+pub fn next_direction(seed: u64, ordinal: u64, prev: Option<u8>) -> u8 {
+    let mut rng = SplitMix64::new(seed ^ DIR_SALT ^ ordinal.wrapping_mul(DIR_MIX));
+    let n = RND_DIRECTIONS.len();
+    match prev {
+        Some(p) if (p as usize) < n => {
+            let k = rng.below(n - 1) as u8;
+            if k >= p {
+                k + 1
+            } else {
+                k
+            }
+        }
+        _ => rng.below(n) as u8,
+    }
+}
+
 /// Order in which the pool notes are played.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ArpPattern {
@@ -72,6 +107,8 @@ pub struct ArpConfig {
     pub restart: ArpRestart,
     /// Repeats within one step, 1-4 (applied by `midi`, only when the step divides evenly).
     pub ratchet: u8,
+    /// Random direction per chord (consumed by the engine; `render_arp` ignores it).
+    pub rnd_dir: bool,
 }
 
 impl Default for ArpConfig {
@@ -83,6 +120,7 @@ impl Default for ArpConfig {
             chord_type: None,
             restart: ArpRestart::PerChord,
             ratchet: 1,
+            rnd_dir: false,
         }
     }
 }
@@ -387,6 +425,55 @@ mod tests {
                 64, 76, 67, 79, 67, 88, 79, 76, 84, 88, 91, 84, 88, 91, 76, 67, 84, 79, 91, 60, 64,
                 67, 84, 64, 60, 67, 84, 91, 88, 72, 84, 88
             ]
+        );
+    }
+
+    #[test]
+    fn rnd_directions_match_pattern_1324() {
+        assert_eq!(RND_DIRECTIONS[3], ArpPattern::custom(&PATTERN_1324));
+    }
+
+    #[test]
+    fn next_direction_is_deterministic_and_in_range() {
+        for o in 0..50 {
+            let a = next_direction(7, o, Some(1));
+            assert_eq!(a, next_direction(7, o, Some(1)));
+            assert!((a as usize) < RND_DIRECTIONS.len());
+        }
+    }
+
+    #[test]
+    fn next_direction_never_repeats_previous() {
+        for seed in 0..20u64 {
+            for o in 0..200 {
+                for p in 0..4u8 {
+                    assert_ne!(next_direction(seed, o, Some(p)), p);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn next_direction_is_roughly_uniform_over_the_others() {
+        for p in 0..4u8 {
+            let mut counts = [0u32; 4];
+            for o in 0..30_000 {
+                counts[next_direction(42, o, Some(p)) as usize] += 1;
+            }
+            assert_eq!(counts[p as usize], 0);
+            for (d, &c) in counts.iter().enumerate() {
+                if d != p as usize {
+                    assert!((9_000..11_000).contains(&c), "p={p} d={d} c={c}");
+                }
+            }
+        }
+        let mut counts = [0u32; 4];
+        for o in 0..40_000 {
+            counts[next_direction(1, o, None) as usize] += 1;
+        }
+        assert!(
+            counts.iter().all(|&c| (9_000..11_000).contains(&c)),
+            "{counts:?}"
         );
     }
 }

@@ -20,17 +20,29 @@ part follows the current chord, so everything stays in key.
   with cadences) and Modal (mode-characteristic chords and vamps). Complexity, tension, phrase length
   and phrase ending are adjustable. It is deterministic: the same seed and settings always give the
   same progression, so you can come back to one you liked.
+- **Complex harmony:** five optional decorations of the progression (secondary dominants with ii-V,
+  borrowed chords with the Picardy third and the bVI-bVII-I run, tritone substitution, slash-chord
+  inversions, pedal bass), controlled by a DENSITY knob from 0 to 10. The chord pads are labelled with
+  the function, e.g. "V7/ii · A7", and chord names are spelled correctly for the key.
 - **12 keys and 7 modes** (major, minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian), 1 to 16
   chords per progression, 1, 2 or 4 bars per chord.
+- **Key modulation:** a CHANGE JUMP/BRIDGE switch next to KEY. In BRIDGE mode a key or scale change
+  plays a 2-bar bridge chosen for the distance between the keys and lands on the new tonic; the KEY
+  LEDs hint at related keys.
 - **Three parts, each on its own MIDI port and channel:**
   - **PAD**: chords with 1 to 8 voices, close/open/wide voicing, smooth voice leading, inversions,
     rhythm;
   - **BASS**: root of the key or of the chord, octave/fifth variants, rhythms from whole notes to
     sixteenth triplets, accents;
-  - **ARP**: arpeggiator with up/down/random/chord patterns, 1 to 4 octaves, ratchets, gate.
+  - **ARP**: arpeggiator with up/down/random/chord patterns, 1 to 4 octaves, ratchets, gate, and an
+    optional random direction drawn anew for every chord (RND DIR).
 - **Change acceptance modes:** a structural change (key, scale, style and so on) enters on the next
   bar, at the end of the current sequence, or only after you confirm it. The progression never
   breaks mid-phrase unless you want it to.
+- **Manual chords:** MANUAL holds the current chord until you jump, by clicking a progression pad or
+  pressing NEXT; the jump happens at the start of the next bar.
+- **MIDI learn:** drive the panel from a MIDI controller: right-click a control and move a knob or
+  press a key. Works in the app and in the VST3 and CLAP plugins.
 - **Note safety:** every NOTE ON has a NOTE OFF; STOP, PANIC, closing the window and starting the
   app all send All Notes Off.
 - English and Polish interface, switchable live; dark and light themes.
@@ -133,6 +145,14 @@ output uses its virtual port and the display says so. The choice is not saved be
 
 ![A pending key change: D blinks, APPLY lights up, the display shows "WAITING FOR APPLY"](docs/img/panel-pending.png)
 
+### 3. Drive it from a controller
+
+Right-click any control, then turn a knob or press a key on your MIDI controller: the control is
+mapped (a dot lights on it). Knobs and choices take a CC, switches take a CC or a Note On, buttons
+(APPLY, RANDOM SEED, START/STOP, PANIC, NEXT) take a Note On or a CC. In the app, `MIDI IN` in the
+header opens the input port window; connect your controller to `improwizator-in` or pick it there.
+Maps are saved between runs. In the VST3 and CLAP plugins the maps are part of the project.
+
 ## Interface
 
 Mouse controls:
@@ -140,6 +160,8 @@ Mouse controls:
 - **Knobs:** drag vertically or use the mouse wheel. **Double-click** resets the default.
 - **Buttons:** click; the LED shows the selected option.
 - The mouse wheel over the PROGRESSION STYLE and PHRASE ENDING rows scrolls the selection.
+- **Right-click:** MIDI learn menu for the control.
+- The window scales while keeping its proportions; the minimum size is 1020x440.
 
 ### Main screen: HARMONY
 
@@ -150,16 +172,18 @@ Mouse controls:
 | TEMPO | 20 to 400 BPM (default 120); takes effect on the next bar |
 | BARS | number of chords in the progression, 1 to 16 (default 8) |
 | SEED / RANDOM SEED | generator seed / new random seed |
-| PROGRESSION | chord pads with Roman-numeral degree; the current one is lit |
+| PROGRESSION | chord pads with Roman-numeral degree (decorated chords show the function, e.g. "V7/ii · A7"); the current one is lit; in MANUAL a click queues a jump |
 | SCALE | MAJOR, MINOR, DORIAN, PHRYGIAN, LYDIAN, MIXOLYD., LOCRIAN |
 | BARS PER CHORD | 1, 2 or 4 |
-| KEY | C to B |
+| KEY | C to B; related keys are hinted by the LEDs |
+| CHANGE | JUMP (the new key enters per the apply mode) or BRIDGE (a 2-bar bridge, then I of the new key) |
 | APPLY CHANGES | when changes enter: BAR (next bar), SEQ. (end of sequence), SEQ.+OK (end of sequence after APPLY) |
+| MANUAL, NEXT > | hold the chord until a jump (click a pad or NEXT; the jump happens at the start of the next bar) |
 | START / STOP, APPLY, PANIC | start/stop, apply pending changes, all notes off |
 
 The display shows the key, scale, style, tempo, the current chord and its degree, the notes of PAD,
 BAS and ARP, the bar number, the position in the progression and the status (`PLAY`, `STOP`,
-`PENDING`, `WAITING FOR APPLY`).
+`PENDING`, `WAITING FOR APPLY`, and `BRIDGE ...` or `MANUAL -> n` while a bridge or a manual jump is waiting).
 
 ### BASS and ARP
 
@@ -177,6 +201,7 @@ BAS and ARP, the bar number, the position in the progression and the status (`PL
 | OCTAVES, RATCHET (arp) | range of 1 to 4 octaves, repeats x1 to x4 per step |
 | UP, DOWN, UP-DN, RANDOM, CHORD, 1-3-2-4 (arp) | arpeggio pattern |
 | CONT. (arp) | continuous: the pattern runs across chord changes instead of restarting |
+| RND DIR (arp) | the direction is drawn anew for every chord (UP, DOWN, UP-DN, 1-3-2-4) |
 
 ### PAD and GENERATOR
 
@@ -196,11 +221,13 @@ BAS and ARP, the bar number, the position in the progression and the status (`PL
 | TENSION | 0 to 10: amount of tension and dominants |
 | PHRASE | phrase length, 2 to 8 bars |
 | PHRASE ENDING | LOOP, AUTHENTIC (V–I), PLAGAL (IV–I), HALF CADENCE (ends on V) |
+| DENSITY | 0 to 10: how many chords the decorations may replace (0 = none) |
+| HARMONY DECOR | SEC.DOM, BORROW, TRITONE, SLASH, PEDAL: switches for the five decorations |
 
-MUTE, PORT/CH, VELOCITY, GATE and TEMPO act immediately. Everything else is a structural change that
+MUTE, PORT/CH, VELOCITY, GATE, TEMPO and MANUAL act immediately. Everything else is a structural change that
 follows the APPLY CHANGES mode, and all parts switch in the same bar.
 
-Every control, the acceptance modes and the generator in detail: [docs/en/uzytkowanie.md](docs/en/uzytkowanie.md).
+Every control, the acceptance modes, the generator, key modulation and MIDI learn in detail: [docs/en/uzytkowanie.md](docs/en/uzytkowanie.md).
 
 ## Plugins (VST3, CLAP, LV2)
 
@@ -214,7 +241,7 @@ only, no audio**. The VST3 and CLAP plugins open the app's front panel as their 
 edit is a host parameter change (recorded as automation), and automation moves the panel. START,
 STOP, PANIC and MIDI PORTS are left out (the plugin follows the host transport and the host routes
 its MIDI), and the TEMPO knob shows the host tempo. The LV2 plugin has no GUI of its own: use the
-host's generic parameter panel. All 44 parameters are automatable in every format. The whole
+host's generic parameter panel. All 62 parameters are automatable in every format. The whole
 state, including the seed, the editor language and size, is saved in the host project.
 
 ![The panel as the VST3 editor in Ardour](docs/img/plugin-editor.png)
@@ -265,17 +292,17 @@ default variant).
 
 | Group | Examples |
 |---|---|
-| Harmony (1xx) | `Key`, `Scale`, `Chords in Progression`, `Progression Style`, `Complexity`, `Tension`, `Apply Changes` |
+| Harmony (1xx) | `Key`, `Scale`, `Chords in Progression`, `Progression Style`, `Complexity`, `Tension`, `Apply Changes`, `Decoration Density`, `Manual Chords`, `Key Change` |
 | Pad (2xx) | `Pad Mute`, `Pad Velocity`, `Pad Channel`, `Pad Rhythm`, `Pad Voices`, `Pad Chord Type` |
 | Bass (3xx) | `Bass Gate`, `Bass Octave`, `Bass Rhythm`, `Bass Root`, `Bass Notes` |
-| Arp (4xx) | `Arp Rate`, `Arp Pattern`, `Arp Octaves`, `Arp Ratchet`, `Arp Continuous` |
-| Triggers (9xx) | `Randomize Seed`, `Apply` |
+| Arp (4xx) | `Arp Rate`, `Arp Pattern`, `Arp Octaves`, `Arp Ratchet`, `Arp Continuous`, `Arp Random Direction` |
+| Triggers (9xx) | `Randomize Seed`, `Apply`, `Next Chord`, `Chord 1`-`8` |
 
 The full list with ranges and defaults: [docs/en/uzytkowanie.md](docs/en/uzytkowanie.md#9-plugins-vst3-clap-lv2).
 
 ### Limitations
 
-- The standalone app is Linux-only; no custom plugin GUI (the host's parameter panel), no audio output.
+- The standalone app is Linux-only; the LV2 plugin has no panel of its own (the host's generic parameter panel), and no plugin outputs audio.
 - Tested so far in Ardour 9.8 on Linux (VST3 and LV2). The Windows and macOS builds pass the
   Steinberg VST3 validator but have not been tried in a DAW yet. Other hosts (Reaper, Bitwig, Qtractor, Carla) are not verified;
   in a quick test Qtractor loaded the plugin but no MIDI was observed. A checklist for your own
@@ -304,8 +331,11 @@ The full list with ranges and defaults: [docs/en/uzytkowanie.md](docs/en/uzytkow
 
 - MIDI clock output is implemented in the engine but not yet available in the GUI (the empty strip at
   the bottom is reserved for it).
-- The generator has the Classic, Pop and Modal styles with in-scale chords only; borrowed chords,
-  secondary dominants and Jazz/Blues styles are planned.
+- The generator has the Classic, Pop and Modal styles; chords outside the scale come only from the
+  optional harmony decorations (SLASH and PEDAL are audible only with the bass on CHORD); Jazz/Blues
+  styles are planned.
+- In the VST3 and CLAP plugins, changes made from MIDI learn are not reported to the host (its generic
+  sliders show the old value) and do not mark the project as modified: save it yourself after learning.
 - No real-time scheduling priority yet: under heavy CPU load timing can drift by a few milliseconds.
 
 

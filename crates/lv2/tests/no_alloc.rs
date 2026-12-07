@@ -73,6 +73,10 @@ fn run_does_not_allocate() {
     let desc = impro_lv2::lv2_descriptor(0) as *const Descriptor;
     let mut h = Host::with_descriptor(desc, 48_000.0);
     h.set_control("accept", 0.0);
+    let mut store = h.learn_store(
+        "impro-learn v1\nomni=0\nmap=cc:1:20=pad.voices\nmap=cc:1:21=trigger.randomize_seed\nmap=note:1:36=pad.mute\nmap=cc:1:22=trigger.next_chord\n",
+    );
+    assert_eq!(h.restore(&mut store), 0);
     h.activate();
     let settle = || std::thread::sleep(Duration::from_millis(100));
     counted(&mut h, 4, 256);
@@ -87,6 +91,34 @@ fn run_does_not_allocate() {
     h.set_control("trigger.randomize_seed", 0.0);
     settle();
     events += counted(&mut h, 900, 256);
+    // a key change with a modulation bridge (2 bars, then the new key) while playing
+    h.set_control("key_change", 1.0);
+    h.set_control("key", 2.0);
+    settle();
+    events += counted(&mut h, 2000, 256);
+    // mapped MIDI: a CC, a trigger CC, a toggling note and messages that map to nothing
+    for msgs in [
+        &[&[0xB0u8, 20, 90][..], &[0xB0, 21, 127], &[0x90, 36, 100]][..],
+        &[&[0xB0u8, 21, 0][..], &[0xB0, 77, 1], &[0x80, 36, 0]][..],
+    ] {
+        h.set_midi(msgs);
+        events += counted(&mut h, 1, 256);
+    }
+    settle();
+    // manual chord mode: the switch, a pad trigger and a learned Next chord
+    h.set_control("manual", 1.0);
+    settle();
+    events += counted(&mut h, 200, 256);
+    h.set_control("trigger.chord_3", 1.0);
+    settle();
+    events += counted(&mut h, 200, 256);
+    h.set_control("trigger.chord_3", 0.0);
+    h.set_midi(&[&[0xB0u8, 22, 127][..]]);
+    events += counted(&mut h, 1, 256);
+    h.set_midi(&[&[0xB0u8, 22, 0][..]]);
+    events += counted(&mut h, 1, 256);
+    settle();
+    events += counted(&mut h, 400, 256);
     // stop, then a restart elsewhere
     h.locate(4, 0.0, 0.0, 120.0);
     events += counted(&mut h, 100, 256);

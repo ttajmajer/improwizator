@@ -633,3 +633,112 @@ fn a_seed_set_in_a_ui_follows_the_accept_mode() {
     assert_eq!(rig.builder.state().setup.params.seed, seed ^ 0xFF);
     assert!(rig.builder.status().changes_waiting, "waits for Apply");
 }
+
+const MANUAL: u32 = 117;
+const NEXT_CHORD: u32 = 902;
+const CHORD_1: u32 = 903;
+
+/// Fires trigger `id` once (a rising edge, then back to 0).
+fn pulse(builder: &mut Builder, id: u32) {
+    builder.set_param(id, 1.0);
+    builder.set_param(id, 0.0);
+}
+
+fn chords(state: &PluginState) -> usize {
+    state.setup.params.clamped_bars()
+}
+
+#[test]
+fn the_manual_parameter_switches_the_engine_also_while_stopped() {
+    let mut rig = Rig::new(PluginState::default(), 0.0);
+    rig.host.playing = false;
+    let monitor = rig.builder.monitor();
+    rig.step(480);
+    assert!(!rig.proc.engine_state().manual && !monitor.feedback().manual);
+    rig.builder.set_param(MANUAL, 1.0);
+    rig.step(480);
+    assert!(rig.proc.engine_state().manual);
+    assert!(monitor.feedback().manual);
+    rig.builder.set_param(MANUAL, 0.0);
+    rig.step(480);
+    assert!(!rig.proc.engine_state().manual && !monitor.feedback().manual);
+}
+
+#[test]
+fn a_chord_trigger_in_manual_mode_jumps_at_the_next_host_bar() {
+    let mut state = PluginState::default();
+    impro_plugin::param_by_id(MANUAL)
+        .unwrap()
+        .set(&mut state, 1.0);
+    assert!(chords(&state) >= 3);
+    let mut rig = Rig::new(state, 0.0);
+    let monitor = rig.builder.monitor();
+    rig.run_until_sample(2 * BAR_120 + BEAT_120, 480);
+    assert_eq!(
+        rig.proc.engine_state().chord_index,
+        0,
+        "manual holds chord 0"
+    );
+    assert!(monitor.feedback().manual);
+
+    pulse(&mut rig.builder, CHORD_1 + 2);
+    rig.step(480);
+    assert_eq!(monitor.feedback().queued_chord, Some(2));
+    assert_eq!(monitor.feedback().chord_index, 0, "not before the bar");
+    // the jump lands exactly on the host bar boundary
+    rig.run_until_sample(3 * BAR_120 - 1, 480);
+    assert_eq!(rig.proc.engine_state().chord_index, 0);
+    rig.run_until_sample(3 * BAR_120 + 480, 480);
+    let fb = monitor.feedback();
+    assert_eq!((fb.bar, fb.chord_index, fb.queued_chord), (3, 2, None));
+    rig.run_until_sample(6 * BAR_120 + 480, 480);
+    assert_eq!(rig.proc.engine_state().chord_index, 2, "held");
+
+    pulse(&mut rig.builder, NEXT_CHORD);
+    rig.step(480);
+    assert_eq!(
+        monitor.feedback().queued_chord,
+        Some(3 % chords(rig.builder.state()))
+    );
+    rig.run_until_sample(7 * BAR_120 + 480, 480);
+    assert_eq!(
+        rig.proc.engine_state().chord_index,
+        3 % chords(rig.builder.state())
+    );
+
+    // a host relocation restarts from chord 0
+    rig.host.pos = 32.0;
+    rig.run_until_sample(9 * BAR_120 + 480, 480);
+    assert!(rig.proc.is_playing());
+    assert_eq!(rig.proc.engine_state().chord_index, 0);
+    assert!(rig.proc.engine_state().manual);
+}
+
+#[test]
+fn chord_triggers_are_ignored_in_auto_mode_and_while_stopped() {
+    let state = PluginState::default();
+    let mut rig = Rig::new(state.clone(), 0.0);
+    let monitor = rig.builder.monitor();
+    rig.run_until_sample(BAR_120 + BEAT_120, 480);
+    pulse(&mut rig.builder, CHORD_1 + 3);
+    pulse(&mut rig.builder, NEXT_CHORD);
+    rig.step(480);
+    assert_eq!(monitor.feedback().queued_chord, None);
+    rig.run_until_sample(2 * BAR_120 + 480, 480);
+    let params = &state.setup.params;
+    let auto = (2 / params.chord_bars.bars()) as usize % chords(&state);
+    assert_eq!(rig.proc.engine_state().chord_index, auto);
+
+    // a jump requested while stopped is dropped, not kept for the start
+    rig.builder.set_param(MANUAL, 1.0);
+    rig.host.playing = false;
+    rig.step(480);
+    pulse(&mut rig.builder, CHORD_1 + 2);
+    rig.step(480);
+    rig.host.playing = true;
+    rig.host.pos = 0.0;
+    rig.run_until_sample(rig.host.sample + 2 * BAR_120, 480);
+    assert!(rig.proc.is_playing());
+    assert_eq!(rig.proc.engine_state().chord_index, 0);
+    assert_eq!(monitor.feedback().queued_chord, None);
+}

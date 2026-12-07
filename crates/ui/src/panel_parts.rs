@@ -5,8 +5,9 @@
 //! Same canvas and units as `panel` (`BASE_W x BASE_H` panel units, mapped to the window by
 //! `panel::Fit`). Each part plate has a title, a MUTE key with its LED, knobs, a PORT/KAN field
 //! (two steppers) and rows of keys with LEDs. The GENERATOR plate has no part to mute or route:
-//! it holds a FOLLOW key, a row of STYL keys, three knobs and a row of KONIEC keys. Positions are plain rectangles so that the
-//! tests can prove nothing overlaps and everything stays inside its plate.
+//! it holds a FOLLOW key, a row of STYL keys, four knobs, a row of KONIEC keys and the five
+//! harmony decoration switches. Positions are plain rectangles so that the tests can prove
+//! nothing overlaps and everything stays inside its plate.
 
 use crate::panel::{KnobSpot, R};
 
@@ -26,10 +27,12 @@ pub const LEFT_X: f32 = COLUMN_MARGIN;
 pub const RIGHT_X: f32 = crate::panel::BASE_W - COLUMN_MARGIN - PLATE_W;
 /// Top of the lower plate of a column.
 pub const LOWER_TOP: f32 = COLUMN_TOP + PLATE_H + PLATE_GAP;
+/// Height of the lower plates (ARP, GENERATOR): room for the extra key row.
+pub const LOWER_H: f32 = 280.0;
 /// Hairline above the clock strip.
-pub const DIVIDER_Y: f32 = 552.0;
+pub const DIVIDER_Y: f32 = 596.0;
 /// The clock strip: full width between the screws, below the columns.
-pub const CLOCK_TOP: f32 = 560.0;
+pub const CLOCK_TOP: f32 = DIVIDER_Y + 8.0;
 pub const CLOCK_H: f32 = 40.0;
 pub const CLOCK_MARGIN: f32 = 36.0;
 /// Offsets from the top of a plate of the knob centres and of the PORT/KAN field.
@@ -51,10 +54,15 @@ pub const ARP_KNOB_PITCH: f32 = 60.0;
 pub const ARP_CHIP_W: f32 = 58.0;
 /// Offsets of the two key rows of the ARP plate from the top of the plate.
 pub const ARP_ROW_DY: [f32; 2] = [ROW_DY[1], ROW_DY[2]];
+/// Offset of the third key row of the ARP plate (RND DIR).
+pub const ARP_EXTRA_DY: f32 = 240.0;
 
-/// GENERATOR plate: offsets from the top of the plate of the two caption lines (STYL, KONIEC),
+/// GENERATOR plate: offsets from the top of the plate of the caption lines (STYL, KONIEC),
 /// of the STYL and KONIEC key rows and of the knob centres.
 pub const GEN_CAPTION_DY: [f32; 2] = [46.0, 180.0];
+/// Offsets of the DEKORACJE caption and of the row of its five switches.
+pub const GEN_DECOR_CAPTION_DY: f32 = 230.0;
+pub const GEN_DECOR_DY: f32 = 240.0;
 pub const GEN_STYLE_DY: f32 = 56.0;
 pub const GEN_KNOB_DY: f32 = 126.0;
 pub const GEN_ENDING_DY: f32 = 192.0;
@@ -187,10 +195,12 @@ pub struct ArpPlate {
     pub accent: R,
     /// Cycle runs across chords (`ArpRestart::Free`) or restarts with each chord.
     pub restart: R,
+    /// Random direction on every chord change.
+    pub rnd_dir: R,
 }
 
-/// The GENERATOR plate: progression style, complexity, tension, phrase length and ending, plus
-/// the FOLLOW key of the Pad's chord types.
+/// The GENERATOR plate: progression style, complexity, tension, phrase length, decoration density
+/// and ending, plus the FOLLOW key of the Pad's chord types and the five decoration switches.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GeneratorPlate {
     pub plate: R,
@@ -200,13 +210,16 @@ pub struct GeneratorPlate {
     /// Centres of the STYL and KONIEC captions.
     pub style_caption: (f32, f32),
     pub ending_caption: (f32, f32),
+    pub decor_caption: (f32, f32),
     /// One key per entry of `logic::STYLES`.
     pub styles: [R; 3],
-    /// COMPLEXITY, TENSION, PHRASE.
-    pub knobs: [KnobSpot; 3],
+    /// COMPLEXITY, TENSION, PHRASE, DENSITY.
+    pub knobs: [KnobSpot; 4],
     pub chip_w: f32,
     /// One key per entry of `logic::ENDINGS`.
     pub endings: [R; 4],
+    /// SEC.DOM, BORROW, TRITONE, SLASH, PEDAL.
+    pub decor: [R; 5],
 }
 
 impl KnobPlate for GeneratorPlate {
@@ -223,13 +236,14 @@ impl GeneratorPlate {
 
     fn new(x: f32, y: f32) -> Self {
         let (inner_x, inner_w) = (x + PAD_IN, PLATE_W - 2.0 * PAD_IN);
-        let pitch = inner_w / 3.0;
+        let pitch = inner_w / 4.0;
         Self {
-            plate: R::new(x, y, PLATE_W, PLATE_H),
+            plate: R::new(x, y, PLATE_W, LOWER_H),
             title: R::new(inner_x + 2.0, y + 8.0, 150.0, 22.0),
             follow: R::new(x + PLATE_W - PAD_IN - FOLLOW_W, y + 6.0, FOLLOW_W, 26.0),
             style_caption: (x + PLATE_W / 2.0, y + GEN_CAPTION_DY[0]),
             ending_caption: (x + PLATE_W / 2.0, y + GEN_CAPTION_DY[1]),
+            decor_caption: (x + PLATE_W / 2.0, y + GEN_DECOR_CAPTION_DY),
             styles: row(inner_x, y + GEN_STYLE_DY, inner_w),
             knobs: std::array::from_fn(|i| KnobSpot {
                 cx: inner_x + pitch / 2.0 + pitch * i as f32,
@@ -238,6 +252,7 @@ impl GeneratorPlate {
             }),
             chip_w: CHIP_W,
             endings: row(inner_x, y + GEN_ENDING_DY, inner_w),
+            decor: row(inner_x, y + GEN_DECOR_DY, inner_w),
         }
     }
 }
@@ -272,14 +287,14 @@ fn step_row(x: f32, y: f32) -> StepRow {
     }
 }
 
-/// Frame of a plate at (`x`, `y`) with `N` knobs `pitch` apart whose value chips are `chip_w` wide.
-fn frame<const N: usize>(x: f32, y: f32, pitch: f32, chip_w: f32) -> PlateFrame<N> {
+/// Frame of a plate at (`x`, `y`), `h` high, with `N` knobs `pitch` apart whose value chips are `chip_w` wide.
+fn frame<const N: usize>(x: f32, y: f32, h: f32, pitch: f32, chip_w: f32) -> PlateFrame<N> {
     let inner_x = x + PAD_IN;
     let port_w = 85.0;
     let port_x = x + PLATE_W - PAD_IN - port_w;
     let cy = y + KNOB_DY;
     PlateFrame {
-        plate: R::new(x, y, PLATE_W, PLATE_H),
+        plate: R::new(x, y, PLATE_W, h),
         title: R::new(inner_x + 2.0, y + 8.0, 110.0, 22.0),
         mute: R::new(x + PLATE_W - PAD_IN - 76.0, y + 6.0, 76.0, 26.0),
         knobs: std::array::from_fn(|i| KnobSpot {
@@ -311,10 +326,11 @@ impl PartsLayout {
         let voicing_lead_inv: [R; 5] = row(px, py1, pw);
         let (ax, aw) = (arp_x + PAD_IN, PLATE_W - 2.0 * PAD_IN);
         let arp_rhythm_row: [R; 6] = row(ax, arp_y + ARP_ROW_DY[1], aw);
+        let arp_extra_row: [R; 3] = row(ax, arp_y + ARP_EXTRA_DY, aw);
         let triggers_accent: [R; 3] = row(bx, by0, bw);
         Self {
             pad: PadPlate {
-                frame: frame(pad_x, pad_y, KNOB_PITCH, CHIP_W),
+                frame: frame(pad_x, pad_y, PLATE_H, KNOB_PITCH, CHIP_W),
                 types: row(px, py0, pw),
                 voicing: [
                     voicing_lead_inv[0],
@@ -326,14 +342,14 @@ impl PartsLayout {
                 rhythms: row(px, py2, pw),
             },
             bass: BassPlate {
-                frame: frame(bass_x, bass_y, KNOB_PITCH, CHIP_W),
+                frame: frame(bass_x, bass_y, PLATE_H, KNOB_PITCH, CHIP_W),
                 triggers: [triggers_accent[0], triggers_accent[1]],
                 accent: triggers_accent[2],
                 notes: row(bx, by1, bw),
                 rhythms: row(bx, by2, bw),
             },
             arp: ArpPlate {
-                frame: frame(arp_x, arp_y, ARP_KNOB_PITCH, ARP_CHIP_W),
+                frame: frame(arp_x, arp_y, LOWER_H, ARP_KNOB_PITCH, ARP_CHIP_W),
                 patterns: row(ax, arp_y + ARP_ROW_DY[0], aw),
                 rhythms: [
                     arp_rhythm_row[0],
@@ -343,6 +359,7 @@ impl PartsLayout {
                 ],
                 accent: arp_rhythm_row[4],
                 restart: arp_rhythm_row[5],
+                rnd_dir: arp_extra_row[0],
             },
             generator: GeneratorPlate::new(pad_x, LOWER_TOP),
             clock_strip: R::new(
@@ -422,6 +439,7 @@ mod tests {
         v.extend(a.rhythms.iter().map(|r| ("rhythm", *r)));
         v.push(("accent", a.accent));
         v.push(("restart", a.restart));
+        v.push(("rnd_dir", a.rnd_dir));
         v
     }
 
@@ -440,7 +458,9 @@ mod tests {
         ];
         v.extend(g.styles.iter().map(|r| ("style".to_string(), *r)));
         v.extend(g.endings.iter().map(|r| ("ending".to_string(), *r)));
-        for i in 0..3 {
+        v.push(("decor.label".into(), caption(g.decor_caption)));
+        v.extend(g.decor.iter().map(|r| ("decor".to_string(), *r)));
+        for i in 0..4 {
             v.push((format!("knob{i}"), g.knob_footprint(i)));
         }
         v
@@ -509,7 +529,13 @@ mod tests {
                 canvas().contains(&r) && chassis_body().contains(&r),
                 "{r:?}"
             );
-            assert_eq!((r.w, r.h), (PLATE_W, PLATE_H));
+            assert_eq!(r.w, PLATE_W);
+        }
+        for r in [bass, pad] {
+            assert_eq!(r.h, PLATE_H);
+        }
+        for r in [arp, slot] {
+            assert_eq!(r.h, LOWER_H);
         }
         assert_eq!((bass.x, arp.x), (LEFT_X, LEFT_X));
         assert_eq!((pad.x, slot.x), (RIGHT_X, RIGHT_X));
@@ -598,9 +624,38 @@ mod tests {
     }
 
     #[test]
+    fn generator_holds_decor_switches_and_four_knobs() {
+        let g = PartsLayout::new().generator;
+        assert_eq!(g.knobs.len(), 4);
+        assert!(g.knobs.windows(2).all(|w| w[0].cy == w[1].cy));
+        assert!(g.decor_caption.1 + 5.0 < g.decor[0].y);
+        assert!(g.endings[0].bottom() < g.decor_caption.1 - 5.0);
+        assert!(g.decor.windows(2).all(|w| w[0].y == w[1].y));
+        for sw in &g.decor {
+            assert!(sw.w >= 50.0 && g.plate.contains(sw));
+            assert!(sw.bottom() + 4.0 <= g.plate.bottom());
+        }
+        assert!(
+            g.chip_w <= g.knobs[1].cx - g.knobs[0].cx,
+            "chips do not touch"
+        );
+    }
+
+    #[test]
+    fn arp_rnd_dir_key_sits_in_a_third_row_of_the_plate() {
+        let a = PartsLayout::new().arp;
+        assert!(a.rnd_dir.y > a.rhythms[0].bottom());
+        assert!(a.frame.plate.contains(&a.rnd_dir));
+        assert!(a.rnd_dir.bottom() + 4.0 <= a.frame.plate.bottom());
+        assert!((a.rnd_dir.x - (a.frame.plate.x + PAD_IN)).abs() < 1e-3);
+        assert!(a.rnd_dir.w > 90.0);
+    }
+
+    #[test]
     fn canvas_is_wider_than_tall() {
         const { assert!(BASE_W > 2.0 * BASE_H) };
         const { assert!(BASE_W < 1600.0 && BASE_H < 720.0) };
+        assert_eq!(BASE_H, 660.0);
         assert_eq!(MAIN_X, LEFT_X + PLATE_W + COLUMN_GAP);
         assert_eq!(BASE_W, 2.0 * MAIN_X + MAIN_W);
         const { assert!(DIVIDER_Y < CLOCK_TOP) };
@@ -839,7 +894,7 @@ mod tests {
         check(&l.pad.frame, 3, |i| l.pad.frame.knob_footprint(i));
         check(&l.bass.frame, 3, |i| l.bass.frame.knob_footprint(i));
         check(&l.arp.frame, 4, |i| l.arp.frame.knob_footprint(i));
-        check(&l.generator, 3, |i| l.generator.knob_footprint(i));
+        check(&l.generator, 4, |i| l.generator.knob_footprint(i));
     }
 
     #[test]
@@ -884,10 +939,25 @@ mod tests {
                 assert!(fits(&label, ROW_LABEL_SIZE, key), "{label}");
             }
             // the label sits right of the LED, so it has less room than a key without one
+            for label in [
+                Msg::DecoSecDom,
+                Msg::DecoBorrow,
+                Msg::DecoTritone,
+                Msg::DecoSlash,
+                Msg::DecoPedal,
+            ] {
+                let beside_led = R::new(0.0, 0.0, g.decor[0].w - 18.0, 1.0);
+                assert!(fits(label.t(), FOLLOW_LABEL_SIZE, &beside_led), "{label:?}");
+            }
             let beside_led = R::new(0.0, 0.0, g.follow.w - 18.0, 1.0);
             assert!(fits("PAD FOLLOW", FOLLOW_LABEL_SIZE, &beside_led));
             let chip = R::new(0.0, 0.0, g.chip_w, 1.0);
-            for name in [Msg::Complexity.t(), Msg::Tension.t(), Msg::Phrase.t()] {
+            for name in [
+                Msg::Complexity.t(),
+                Msg::Tension.t(),
+                Msg::Phrase.t(),
+                Msg::DecoAmount.t(),
+            ] {
                 assert!(fits(name, KNOB_NAME_SIZE, &chip), "{name}");
             }
             for value in ["10/10", &format!("8 {}", Msg::BarsAbbrev.t())] {
@@ -897,6 +967,9 @@ mod tests {
             for text in [Msg::ProgressionStyle.t(), Msg::PhraseEnding.t()] {
                 assert!(fits(text, 10.0, &caption), "{text}");
             }
+            // the DEKORACJE caption is centred over the whole row of switches
+            let row = R::new(0.0, 0.0, PLATE_W - 2.0 * PAD_IN, 1.0);
+            assert!(fits(Msg::DecoTitle.t(), 10.0, &row));
             assert!(
                 g.chip_w <= g.knobs[1].cx - g.knobs[0].cx,
                 "chips do not touch"

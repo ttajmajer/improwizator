@@ -289,8 +289,19 @@ impl Rig {
     /// One block of `frames` at the host position, with optional parameter changes
     /// `(id, normalized)` at offset 0. Advances the host.
     fn process(&self, host: &mut Host, frames: i32, changes: &[(u32, f64)]) -> Vec<Out> {
+        self.process_with(host, frames, changes, &[])
+    }
+
+    /// Like [`Rig::process`], with `events` in the host's input event list.
+    fn process_with(
+        &self,
+        host: &mut Host,
+        frames: i32,
+        changes: &[(u32, f64)],
+        events: &[Event],
+    ) -> Vec<Out> {
         unsafe {
-            let input = ComWrapper::new(EventSink::default());
+            let input = ComWrapper::new(EventSink(Mutex::new(events.to_vec())));
             let output = ComWrapper::new(EventSink::default());
             let in_ptr = input.to_com_ptr::<IEventList>().unwrap();
             let out_ptr = output.to_com_ptr::<IEventList>().unwrap();
@@ -405,7 +416,7 @@ fn settle() {
 }
 
 #[test]
-fn bus_layout_is_event_output_only() {
+fn bus_layout_is_event_input_and_output() {
     let rig = Rig::new();
     let audio = MediaTypes_::kAudio as i32;
     let event = MediaTypes_::kEvent as i32;
@@ -416,7 +427,7 @@ fn bus_layout_is_event_output_only() {
     assert_eq!(rig.bus_count(audio, input), 0);
     assert_eq!(rig.bus_count(audio, output), i32::from(STEREO));
     assert_eq!(rig.bus_count(event, output), 1);
-    assert_eq!(rig.bus_count(event, input), 0);
+    assert_eq!(rig.bus_count(event, input), 1);
 }
 
 const FRAMES: i32 = 512;
@@ -632,7 +643,15 @@ struct Info {
 }
 
 impl Rig {
+    /// The visible parameters; with MIDI input nice-plug adds hidden ones for CC, pressure and bend.
     fn parameters(&self) -> Vec<Info> {
+        self.all_parameters()
+            .into_iter()
+            .filter(|p| p.flags & ParameterInfo_::ParameterFlags_::kIsHidden == 0)
+            .collect()
+    }
+
+    fn all_parameters(&self) -> Vec<Info> {
         unsafe {
             (0..self.controller.getParameterCount())
                 .map(|i| {
@@ -678,7 +697,7 @@ fn controller_lists_all_parameters() {
     let rig = Rig::new();
     let params = rig.parameters();
     assert_eq!(params.len(), impro_plugin::PARAMS.len());
-    assert_eq!(params.len(), 44);
+    assert_eq!(params.len(), 62);
     let voices = rig.param("Pad Voices");
     assert_eq!(voices.steps, 7);
     assert_ne!(
@@ -692,7 +711,9 @@ fn controller_lists_all_parameters() {
     let mut ids: Vec<u32> = params.iter().map(|p| p.id).collect();
     ids.sort_unstable();
     ids.dedup();
-    assert_eq!(ids.len(), 44);
+    assert_eq!(ids.len(), 62);
+    // 16 channels x (128 CC + channel pressure + pitch bend), hidden and read-only
+    assert_eq!(rig.all_parameters().len(), 62 + 16 * 130);
 }
 
 #[test]
@@ -746,4 +767,81 @@ fn randomize_seed_trigger_reaches_the_saved_state() {
     settle();
     rig.process(&mut host, FRAMES, &[(id, 0.0)]);
     assert_ne!(seed(&rig), before);
+}
+
+/// The saved state with its MIDI learn field replaced by `text`.
+fn with_learn(state: &[u8], text: &str) -> Vec<u8> {
+    let json = String::from_utf8(state.to_vec()).unwrap();
+    let at = json.find("\"midi-learn\":").expect("learn field is saved");
+    let field = serde_like_string(text);
+    format!("{}\"midi-learn\":{field}}}}}", &json[..at]).into_bytes()
+}
+
+/// `text` as a JSON string holding a JSON string (the format of a persisted field).
+fn serde_like_string(text: &str) -> String {
+    let inner = format!("\"{}\"", text.replace('\n', "\\n"));
+    format!("\"{}\"", inner.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+#[test]
+fn midi_input_moves_learned_parameters_through_the_host_layer() {
+    let rig = Rig::new();
+    let learn =
+        "impro-learn v1\nomni=0\nmap=cc:1:20=pad.voices\nmap=note:3:36=trigger.randomize_seed\n";
+    rig.load(with_learn(&rig.save(), learn));
+    rig.activate();
+    let voices = rig.param("Pad Voices");
+    let seed = |rig: &Rig| {
+        let text = String::from_utf8(rig.save()).unwrap();
+        let at = text.find("seed=0x").expect("seed is saved");
+        text[at..at + 23].to_string()
+    };
+    let before = seed(&rig);
+    let mut host = Host::at(0.0);
+    host.playing = false;
+
+    // CC 20 on channel 1 arrives as a change of the hidden parameter IMidiMapping names
+    let mapping = rig.controller.cast::<IMidiMapping>().expect("IMidiMapping");
+    let hidden = |channel: i16, cc: i16| {
+        let mut id = 0;
+        assert_eq!(
+            unsafe { mapping.getMidiControllerAssignment(0, channel, cc, &mut id) },
+            kResultOk
+        );
+        id
+    };
+    unsafe {
+        let start = rig.controller.getParamNormalized(voices.id);
+        assert!(start < 1.0);
+        rig.process(&mut host, FRAMES, &[(hidden(0, 21), 1.0)]);
+        assert_eq!(
+            rig.controller.getParamNormalized(voices.id),
+            start,
+            "unmapped CC"
+        );
+        rig.process(&mut host, FRAMES, &[(hidden(1, 20), 1.0)]);
+        assert_eq!(
+            rig.controller.getParamNormalized(voices.id),
+            start,
+            "other channel"
+        );
+        rig.process(&mut host, FRAMES, &[(hidden(0, 20), 1.0)]);
+        assert_eq!(rig.controller.getParamNormalized(voices.id), 1.0);
+    }
+
+    let note_on = |channel: i16, pitch: i16| {
+        let mut event: Event = unsafe { std::mem::zeroed() };
+        event.r#type = Event_::EventTypes_::kNoteOnEvent as u16;
+        event.__field0.noteOn.channel = channel;
+        event.__field0.noteOn.pitch = pitch;
+        event.__field0.noteOn.velocity = 0.8;
+        event.__field0.noteOn.noteId = -1;
+        event
+    };
+    rig.process_with(&mut host, FRAMES, &[], &[note_on(2, 37), note_on(0, 36)]);
+    settle();
+    assert_eq!(seed(&rig), before, "unmapped notes");
+    rig.process_with(&mut host, FRAMES, &[], &[note_on(2, 36)]);
+    settle();
+    assert_ne!(seed(&rig), before, "the mapped Note On fires the trigger");
 }

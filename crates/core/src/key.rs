@@ -67,6 +67,14 @@ impl Key {
         let root = Note::from_pitch_class(self.root, octave + extra)?;
         root.transpose(i32::from(ivs[degree % ivs.len()]))
     }
+
+    /// Note with pitch class `pc` within the octave that starts at the root in `octave`
+    /// (same octave convention as `degree_note`; offsets above the root are 0..=11).
+    /// `None` outside MIDI range.
+    pub fn pc_note(self, pc: PitchClass, octave: i32) -> Option<Note> {
+        let offset = (i32::from(pc.value()) - i32::from(self.root.value())).rem_euclid(12);
+        Note::from_pitch_class(self.root, octave)?.transpose(offset)
+    }
 }
 
 #[cfg(test)]
@@ -79,6 +87,23 @@ mod tests {
 
     fn midi(notes: Vec<Note>) -> Vec<u8> {
         notes.iter().map(|n| n.midi()).collect()
+    }
+
+    #[test]
+    fn pc_note_matches_degree_note_for_scale_tones() {
+        for scale in Scale::ALL {
+            for key in Key::all_roots(scale) {
+                for octave in 2..=5 {
+                    for (d, pc) in key.pitch_classes().into_iter().enumerate() {
+                        assert_eq!(key.pc_note(pc, octave), key.degree_note(d, octave));
+                    }
+                }
+            }
+        }
+        let c = Key::new(PitchClass::C, Scale::Major);
+        assert_eq!(c.pc_note(PitchClass::new(1), 4).map(|n| n.midi()), Some(61));
+        let a = Key::new(PitchClass::new(9), Scale::NaturalMinor);
+        assert_eq!(a.pc_note(PitchClass::new(0), 4).map(|n| n.midi()), Some(72));
     }
 
     #[test]

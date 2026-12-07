@@ -1,12 +1,15 @@
 //! UI-independent logic: model -> commands, chord labels, scheduler state -> view.
 
-use impro_core::{
-    chord_pitch_classes, ChordStep, ChordType, Ending, Key, PitchClass, Scale, Style,
+use impro_core::{ChordSpec, ChordStep, ChordType, Deco, Ending, Key, PitchClass, Scale, Style};
+use impro_engine::{
+    ApplyAt, ChordBars, Cmd, PartSpec, PartsState, Plan as EnginePlan, Progression, State, MAX_BPM,
+    MIN_BPM,
 };
-use impro_engine::{ApplyAt, ChordBars, Cmd, PartsState, State, MAX_BPM, MIN_BPM};
 
 use crate::i18n::{self, Msg};
 use crate::logic_parts::{parts_view, PartsView};
+
+pub use impro_core::label::{chord_label, ChordLabel};
 
 pub const MIN_BARS: usize = 1;
 pub const MAX_BARS: usize = 16;
@@ -29,7 +32,6 @@ pub const PHRASE_MAX: u8 = 8;
 /// Environment variable that picks the generator style a fresh [`Params`] starts with (`classic`,
 /// `pop`, `modal`); the STYL keys of the GENERATOR plate change it afterwards.
 pub const STYLE_ENV: &str = "IMPRO_STYLE";
-const NUMERALS: [&str; 7] = ["I", "II", "III", "IV", "V", "VI", "VII"];
 
 pub fn scale_label(scale: Scale) -> &'static str {
     match scale {
@@ -103,6 +105,27 @@ fn step_u8(value: u8, delta: i32, min: u8, max: u8) -> u8 {
         .clamp(i64::from(min), i64::from(max)) as u8
 }
 
+/// What a key change (root or scale) does while playing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum KeyChange {
+    /// The new progression starts as it is (as before modulation existed).
+    #[default]
+    Jump,
+    /// Two bridge chords lead into the new key, whose first chord is its I.
+    Bridge,
+}
+
+impl KeyChange {
+    pub const ALL: [KeyChange; 2] = [KeyChange::Jump, KeyChange::Bridge];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            KeyChange::Jump => Msg::KeyJump.t(),
+            KeyChange::Bridge => Msg::KeyBridge.t(),
+        }
+    }
+}
+
 /// The three knobs of the GENERATOR plate, in the order of their positions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GenKnob {
@@ -139,6 +162,26 @@ impl GenKnob {
     }
 }
 
+/// The five on/off switches of the HARMONY DECOR plate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecoSwitch {
+    SecDom,
+    Borrow,
+    Tritone,
+    Slash,
+    Pedal,
+}
+
+impl DecoSwitch {
+    pub const ALL: [DecoSwitch; 5] = [
+        DecoSwitch::SecDom,
+        DecoSwitch::Borrow,
+        DecoSwitch::Tritone,
+        DecoSwitch::Slash,
+        DecoSwitch::Pedal,
+    ];
+}
+
 /// The harmony section of the window: what all parts share. The chord type belongs to the Pad
 /// (`PadParams::chord_type`, `PadParams::follow`). The generator settings (`style` ... `ending`)
 /// are part of the progression: changing one is like changing the seed.
@@ -160,6 +203,13 @@ pub struct Params {
     /// Bars per phrase, [`PHRASE_MIN`]..=[`PHRASE_MAX`].
     pub phrase_bars: u8,
     pub ending: Ending,
+    /// Harmony decoration switches and their density.
+    pub deco: Deco,
+    /// Manual chord mode: the chord holds until a jump (`jump_command`, `next_chord_command`).
+    pub manual: bool,
+    /// What a change of `root` or `scale` does while playing; not part of the sound
+    /// ([`crate::logic_parts::needs_restart`] ignores it).
+    pub key_change: KeyChange,
 }
 
 impl Default for Params {
@@ -176,6 +226,9 @@ impl Default for Params {
             tension: 5,
             phrase_bars: 4,
             ending: Ending::Loop,
+            deco: Deco::default(),
+            manual: false,
+            key_change: KeyChange::Jump,
         }
     }
 }
@@ -199,6 +252,45 @@ impl Params {
 
     pub fn clamped_phrase_bars(&self) -> u8 {
         self.phrase_bars.clamp(PHRASE_MIN, PHRASE_MAX)
+    }
+
+    /// The decoration settings with the density limited to `0..=`[`SLIDER_MAX`].
+    pub fn clamped_deco(&self) -> Deco {
+        Deco {
+            amount: self.deco.amount.min(SLIDER_MAX),
+            ..self.deco
+        }
+    }
+
+    pub fn deco_switch(&self, switch: DecoSwitch) -> bool {
+        match switch {
+            DecoSwitch::SecDom => self.deco.secdom,
+            DecoSwitch::Borrow => self.deco.borrow,
+            DecoSwitch::Tritone => self.deco.tritone,
+            DecoSwitch::Slash => self.deco.slash,
+            DecoSwitch::Pedal => self.deco.pedal,
+        }
+    }
+
+    pub fn toggle_deco(&mut self, switch: DecoSwitch) {
+        let flag = match switch {
+            DecoSwitch::SecDom => &mut self.deco.secdom,
+            DecoSwitch::Borrow => &mut self.deco.borrow,
+            DecoSwitch::Tritone => &mut self.deco.tritone,
+            DecoSwitch::Slash => &mut self.deco.slash,
+            DecoSwitch::Pedal => &mut self.deco.pedal,
+        };
+        *flag = !*flag;
+    }
+
+    /// Turns the decoration density by `steps` detents (stops at both ends).
+    pub fn turn_deco_amount(&mut self, steps: i32) {
+        self.deco.amount = step_u8(self.deco.amount, steps, 0, SLIDER_MAX);
+    }
+
+    /// Double click on the density knob: back to the default.
+    pub fn reset_deco_amount(&mut self) {
+        self.deco.amount = Deco::default().amount;
     }
 
     /// STYL: `delta` entries along [`STYLES`], wrapping around.
@@ -261,10 +353,21 @@ impl Params {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChordLabel {
-    pub numeral: String,
-    pub name: String,
+/// A key modulation bridge that a replacement plays before its progression (mode BRIDGE).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BridgeInfo {
+    pub from: Key,
+    pub to: Key,
+    /// Labels of the bridge chords in the new key (`ii`, `V7`).
+    pub labels: [ChordLabel; 2],
+    /// The bridge chords in the new key, one bar each.
+    pub progression: Progression,
+    /// The parts of the bridge: those of the plan, the Bass on the chord root.
+    pub parts: Vec<PartSpec>,
+    /// Chord I that replaces slot 0 of the plan in its first pass; `None` when slot 0 is I.
+    pub landing: Option<ChordSpec>,
+    /// Label of chord I of the new key (the pad 1 label during the bridge and the landing).
+    pub landing_label: ChordLabel,
 }
 
 /// A generated progression: labels for display and the commands that start it.
@@ -272,30 +375,100 @@ pub struct ChordLabel {
 pub struct Plan {
     pub labels: Vec<ChordLabel>,
     pub commands: Vec<Cmd>,
+    /// Bridge into this plan's key ([`crate::logic_parts::build_replace`] in mode BRIDGE).
+    pub bridge: Option<BridgeInfo>,
 }
 
 impl Plan {
-    /// `ReplaceParts` with this plan's parts, progression and `chord_bars` (what `StartParts`
-    /// would play), for a running engine: one command, so both parts change in the same bar.
-    pub fn replace_command(&self, when: ApplyAt) -> Option<Cmd> {
+    fn start_parts(&self) -> Option<(&Vec<PartSpec>, &Progression, ChordBars)> {
         self.commands.iter().find_map(|c| match c {
             Cmd::StartParts {
                 parts,
                 progression,
                 chord_bars,
-            } => Some(Cmd::ReplaceParts {
+            } => Some((parts, progression, *chord_bars)),
+            _ => None,
+        })
+    }
+
+    /// The command that replaces the running progression with this plan, for a running engine:
+    /// one command, so all parts change in the same bar. `ReplaceParts` with this plan's parts,
+    /// progression and `chord_bars` (what `StartParts` would play); with a bridge (and `when`
+    /// not `Immediate`, which would drop it) a `ReplacePlan` rendered here (off the real-time
+    /// path) with the bridge as intro and the landing on I.
+    pub fn replace_command(&self, when: ApplyAt) -> Option<Cmd> {
+        let (parts, progression, chord_bars) = self.start_parts()?;
+        let bridged = match (&self.bridge, when) {
+            (_, ApplyAt::Immediate) | (None, _) => None,
+            (Some(b), _) => bridged_plan(parts, progression, chord_bars, b),
+        };
+        Some(match bridged {
+            Some(plan) => Cmd::ReplacePlan {
+                plan: Box::new(plan),
+                when,
+            },
+            None => Cmd::ReplaceParts {
                 parts: parts.clone(),
                 progression: progression.clone(),
-                chord_bars: *chord_bars,
+                chord_bars,
                 when,
-            }),
-            _ => None,
+            },
         })
     }
 }
 
+/// The engine plan of `parts` with `bridge` as its intro and the landing chord in slot 0.
+fn bridged_plan(
+    parts: &[PartSpec],
+    progression: &Progression,
+    chord_bars: ChordBars,
+    bridge: &BridgeInfo,
+) -> Option<EnginePlan> {
+    let target = EnginePlan::build(parts, progression, chord_bars)?;
+    let intro = EnginePlan::build(&bridge.parts, &bridge.progression, ChordBars::One)?;
+    let landing = match bridge.landing {
+        Some(chord) => {
+            let mut landed = progression.clone();
+            *landed.steps.first_mut()? = chord;
+            Some(EnginePlan::build(parts, &landed, chord_bars)?)
+        }
+        None => None,
+    };
+    Some(target.with_intro(intro, landing))
+}
+
+/// Short name of a key: its tonic triad (`G`, `Am`).
+pub fn key_name(key: Key) -> String {
+    chord_label(
+        key,
+        ChordStep {
+            degree: 0,
+            chord_type: ChordType::Triad,
+        },
+    )
+    .name
+}
+
 pub fn bpm_command(params: &Params) -> Cmd {
     Cmd::SetBpm(params.clamped_bpm())
+}
+
+impl Params {
+    pub fn toggle_manual(&mut self) {
+        self.manual = !self.manual;
+    }
+}
+
+/// Jump to chord `index` at the next bar: only in manual mode, while playing, inside the
+/// progression of `len` chords. Otherwise a click on a pad does nothing.
+pub fn jump_command(manual: bool, playing: bool, index: usize, len: usize) -> Option<Cmd> {
+    let index = u8::try_from(index).ok()?;
+    (manual && playing && usize::from(index) < len).then_some(Cmd::QueueChord(index))
+}
+
+/// Next chord (wrapping): only in manual mode while playing.
+pub fn next_chord_command(manual: bool, playing: bool) -> Option<Cmd> {
+    (manual && playing).then_some(Cmd::NextChord)
 }
 
 /// Seed from a time value (nanoseconds since the epoch), SplitMix64-mixed so close values differ.
@@ -307,109 +480,6 @@ pub fn seed_from_nanos(nanos: u128) -> u64 {
     z ^ (z >> 31)
 }
 
-/// Quality of a triad from the intervals of its third and fifth: (suffix, numeral mark, minor).
-fn triad_quality(third: u8, fifth: u8) -> (&'static str, &'static str, bool) {
-    match (third, fifth) {
-        (3, 7) => ("m", "", true),
-        (3, 6) => ("dim", "°", true),
-        (4, 8) => ("aug", "+", false),
-        (3, 8) => ("m#5", "", true),
-        (4, 6) => ("b5", "", false),
-        _ => ("", "", false),
-    }
-}
-
-/// Seventh chord from the intervals of its third, fifth and seventh.
-fn seventh_quality(third: u8, fifth: u8, seventh: u8) -> (String, String, bool) {
-    let known = match (third, fifth, seventh) {
-        (4, 7, 11) => Some(("maj7", "maj7", false)),
-        (4, 7, 10) => Some(("7", "7", false)),
-        (3, 7, 10) => Some(("m7", "7", true)),
-        (3, 6, 10) => Some(("m7b5", "ø7", true)),
-        (3, 6, 9) => Some(("dim7", "°7", true)),
-        (3, 7, 11) => Some(("mMaj7", "maj7", true)),
-        (4, 8, 11) => Some(("maj7#5", "+maj7", false)),
-        _ => None,
-    };
-    if let Some((suffix, mark, minor)) = known {
-        return (suffix.into(), mark.into(), minor);
-    }
-    let (tri, mark, minor) = triad_quality(third, fifth);
-    let top = match seventh {
-        11 => "maj7",
-        10 => "7",
-        _ => "6",
-    };
-    (format!("{tri}{top}"), format!("{mark}{top}"), minor)
-}
-
-fn fifth_alteration(fifth: u8) -> &'static str {
-    match fifth {
-        6 => "b5",
-        8 => "#5",
-        _ => "",
-    }
-}
-
-/// (suffix, numeral mark, minor) of a chord type from the intervals of its upper notes above
-/// the root. Total: every combination a scale can produce gets a name, never a placeholder.
-fn chord_quality(ty: ChordType, rel: &[u8]) -> (String, String, bool) {
-    let at = |i: usize, default: u8| rel.get(i).copied().unwrap_or(default);
-    match ty {
-        ChordType::Triad => {
-            let (suffix, mark, minor) = triad_quality(at(0, 4), at(1, 7));
-            (suffix.into(), mark.into(), minor)
-        }
-        ChordType::Seventh => seventh_quality(at(0, 4), at(1, 7), at(2, 11)),
-        ChordType::Sixth => {
-            let (tri, mark, minor) = triad_quality(at(0, 4), at(1, 7));
-            let six = if at(2, 9) == 9 { "6" } else { "b6" };
-            (format!("{tri}{six}"), format!("{mark}{six}"), minor)
-        }
-        ChordType::Ninth => {
-            let (suffix, mark, minor) = seventh_quality(at(0, 4), at(1, 7), at(2, 11));
-            let ninth = |text: &str| {
-                if at(3, 2) == 2 {
-                    text.replacen('7', "9", 1)
-                } else {
-                    format!("{text}b9")
-                }
-            };
-            (ninth(&suffix), ninth(&mark), minor)
-        }
-        ChordType::Sus2 => {
-            let second = if at(0, 2) == 2 { "sus2" } else { "susb2" };
-            let suffix = format!("{second}{}", fifth_alteration(at(1, 7)));
-            (suffix.clone(), suffix, false)
-        }
-        ChordType::Sus4 => {
-            let fourth = if at(0, 5) == 5 { "sus4" } else { "sus#4" };
-            let suffix = format!("{fourth}{}", fifth_alteration(at(1, 7)));
-            (suffix.clone(), suffix, false)
-        }
-    }
-}
-
-pub fn chord_label(key: Key, step: ChordStep) -> ChordLabel {
-    let pcs = chord_pitch_classes(key, step.degree, step.chord_type);
-    let root = pcs[0];
-    let rel: Vec<u8> = pcs[1..]
-        .iter()
-        .map(|p| (p.value() + 12 - root.value()) % 12)
-        .collect();
-    let (suffix, mark, minor) = chord_quality(step.chord_type, &rel);
-    let roman = NUMERALS[step.degree % 7];
-    let roman = if minor {
-        roman.to_lowercase()
-    } else {
-        roman.to_string()
-    };
-    ChordLabel {
-        numeral: format!("{roman}{mark}"),
-        name: format!("{}{suffix}", ROOT_NAMES[usize::from(root.value())]),
-    }
-}
-
 /// What the window shows about playback.
 #[derive(Debug, Clone, PartialEq)]
 pub struct View {
@@ -417,20 +487,111 @@ pub struct View {
     /// Index into the displayed progression; `None` when stopped or out of range.
     pub current: Option<usize>,
     pub status: String,
+    /// Manual chord mode is on in the engine.
+    pub manual: bool,
+    /// Chord slot a pending jump leads to.
+    pub queued_chord: Option<usize>,
     /// What the engine reports about the parts (notes of the current chord, mute, route).
     pub parts: PartsView,
+    /// A key modulation bridge that waits or plays ([`bridge_view`]).
+    pub bridge: Option<BridgeView>,
+}
+
+/// What the display shows about a bridge.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BridgeView {
+    /// The bridge sounds now (false: it waits to be taken into play).
+    pub playing: bool,
+    /// Chord I of the new key sounds (the landing after the bridge); `chord` is `None`.
+    pub landing: bool,
+    /// Status suffix: `MOST → G` while waiting, `MOST C→G 1/2` while playing.
+    pub status: String,
+    /// Bridge chord that sounds now (while playing).
+    pub chord: Option<ChordLabel>,
+    /// Label of chord I of the new key.
+    pub landing_label: ChordLabel,
+}
+
+/// The bridge of the engine state: the one that plays (`State::bridge`, bridge taken in by
+/// `model`), otherwise the one queued behind the playing configuration.
+pub fn bridge_view(state: &State, model: &crate::pending::Playing) -> Option<BridgeView> {
+    if !state.playing {
+        return None;
+    }
+    bridge_view_of(
+        state.bridge.map(|b| (b.index, b.len)),
+        state.landing,
+        model.bridge(),
+        model.queued_bridge(),
+    )
+}
+
+/// [`bridge_view`] from the engine's report: `bridge` is `(index, len)` of the bridge that
+/// sounds, `landing` is on while chord I of the new key lands, `playing` is the bridge of the
+/// plan in play and `queued` the one of the replacement that waits. The app and the plugin
+/// editor both build their view with it.
+pub fn bridge_view_of(
+    bridge: Option<(u8, u8)>,
+    landing: bool,
+    playing: Option<&BridgeInfo>,
+    queued: Option<&BridgeInfo>,
+) -> Option<BridgeView> {
+    let name = Msg::BridgeStatus.t();
+    if let (Some((index, len)), Some(info)) = (bridge, playing) {
+        let index = usize::from(index);
+        return Some(BridgeView {
+            playing: true,
+            landing: false,
+            status: format!(
+                "{name} {}→{} {}/{}",
+                key_name(info.from),
+                key_name(info.to),
+                index + 1,
+                len
+            ),
+            chord: info.labels.get(index).cloned(),
+            landing_label: info.landing_label.clone(),
+        });
+    }
+    if let (true, Some(info)) = (landing, playing) {
+        return Some(BridgeView {
+            playing: true,
+            landing: true,
+            status: format!("{name} {}→{}", key_name(info.from), key_name(info.to)),
+            chord: None,
+            landing_label: info.landing_label.clone(),
+        });
+    }
+    let info = queued?;
+    Some(BridgeView {
+        playing: false,
+        landing: false,
+        status: format!("{name} → {}", key_name(info.to)),
+        chord: None,
+        landing_label: info.landing_label.clone(),
+    })
 }
 
 /// Engine state and part information merged into one view.
 pub fn view_of(state: &State, parts: &PartsState, progression_len: usize) -> View {
     let current =
         (state.playing && state.chord_index < progression_len).then_some(state.chord_index);
-    let status = i18n::engine_status(i18n::lang(), state.playing, state.bar + 1, state.bpm);
+    let status = i18n::status_text(
+        i18n::lang(),
+        state.playing,
+        state.bar + 1,
+        state.bpm,
+        state.manual,
+        state.queued_chord,
+    );
     View {
         playing: state.playing,
         current,
         status,
+        manual: state.manual,
+        queued_chord: state.queued_chord,
         parts: parts_view(parts),
+        bridge: None,
     }
 }
 
@@ -446,6 +607,10 @@ mod tests {
             chord_index,
             bpm: 120.0,
             pending_replace: false,
+            manual: false,
+            queued_chord: None,
+            bridge: None,
+            landing: false,
         }
     }
 
@@ -602,6 +767,7 @@ mod tests {
         let empty = Plan {
             labels: Vec::new(),
             commands: vec![Cmd::SetBpm(120.0)],
+            bridge: None,
         };
         assert_eq!(empty.replace_command(ApplyAt::NextBar), None);
     }
@@ -766,5 +932,28 @@ mod tests {
         p.complexity = 200;
         p.phrase_bars = 0;
         assert_eq!((p.clamped_complexity(), p.clamped_phrase_bars()), (10, 2));
+    }
+
+    #[test]
+    fn deco_defaults_off_and_amount_is_clamped() {
+        let mut p = Params::default();
+        assert!(!p.deco.any());
+        assert_eq!(p.clamped_deco(), Deco::default());
+        p.deco.amount = 200;
+        assert_eq!(p.clamped_deco().amount, SLIDER_MAX);
+        p.deco.amount = 5;
+        p.turn_deco_amount(-100);
+        assert_eq!(p.deco.amount, 0);
+        p.turn_deco_amount(100);
+        assert_eq!(p.deco.amount, SLIDER_MAX);
+        p.reset_deco_amount();
+        assert_eq!(p.deco.amount, 5);
+        for switch in DecoSwitch::ALL {
+            assert!(!p.deco_switch(switch));
+            p.toggle_deco(switch);
+            assert!(p.deco_switch(switch), "{switch:?}");
+            p.toggle_deco(switch);
+            assert!(!p.deco_switch(switch), "{switch:?}");
+        }
     }
 }

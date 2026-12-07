@@ -9,6 +9,7 @@
 use impro_engine::{ApplyAt, State};
 
 use crate::accept::{self, AcceptMode, ApplyButton};
+use crate::logic::{BridgeInfo, Params};
 use crate::logic_parts::{ArpParams, BassParams, PadParams, Setup};
 
 /// Blink period of the waiting controls (2 Hz).
@@ -19,6 +20,7 @@ struct QueuedCfg {
     setup: Setup,
     /// See [`accept::queue_applied`].
     seen: bool,
+    bridge: Option<BridgeInfo>,
 }
 
 /// The configuration the engine plays now, and the one queued behind it.
@@ -26,6 +28,8 @@ struct QueuedCfg {
 pub struct Playing {
     active: Option<Setup>,
     queued: Option<QueuedCfg>,
+    /// Bridge of the replacement that became `active` (it plays while `State::bridge` is set).
+    bridge: Option<BridgeInfo>,
 }
 
 impl Playing {
@@ -37,14 +41,31 @@ impl Playing {
         self.queued.is_some()
     }
 
+    /// Bridge into the active configuration (taken into play with it).
+    pub fn bridge(&self) -> Option<&BridgeInfo> {
+        self.bridge.as_ref()
+    }
+
+    /// Bridge of the queued replacement.
+    pub fn queued_bridge(&self) -> Option<&BridgeInfo> {
+        self.queued.as_ref().and_then(|q| q.bridge.as_ref())
+    }
+
     /// `StartParts` was sent.
     pub fn started(&mut self, setup: &Setup) {
         self.active = Some(setup.clone());
         self.queued = None;
+        self.bridge = None;
     }
 
     /// `ReplaceParts` was sent with `setup`.
     pub fn replaced(&mut self, setup: &Setup, at: ApplyAt) {
+        self.replaced_with(setup, at, None);
+    }
+
+    /// A replacement with `setup` was sent, with `bridge` before it
+    /// ([`crate::logic::Plan::replace_command`]); `Immediate` drops the bridge.
+    pub fn replaced_with(&mut self, setup: &Setup, at: ApplyAt, bridge: Option<&BridgeInfo>) {
         match at {
             ApplyAt::Immediate => self.started(setup),
             ApplyAt::NextBar | ApplyAt::NextSequence => {
@@ -55,6 +76,7 @@ impl Playing {
                 self.queued = Some(QueuedCfg {
                     setup: setup.clone(),
                     seen,
+                    bridge: bridge.cloned(),
                 });
             }
         }
@@ -71,6 +93,7 @@ impl Playing {
         }
         if accept::queue_applied(&mut q.seen, state.pending_replace) {
             self.active = Some(q.setup);
+            self.bridge = q.bridge;
             true
         } else {
             self.queued = Some(q);
@@ -119,6 +142,7 @@ pub struct ArpPending {
     pub accent: bool,
     pub ratchet: bool,
     pub restart: bool,
+    pub rnd_dir: bool,
 }
 
 impl PadPending {
@@ -157,6 +181,32 @@ impl ArpPending {
             accent: selected.accent != active.accent,
             ratchet: selected.ratchet != active.ratchet,
             restart: selected.restart != active.restart,
+            rnd_dir: selected.rnd_dir != active.rnd_dir,
+        }
+    }
+}
+
+/// Harmony decoration controls that wait.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DecoPending {
+    pub secdom: bool,
+    pub borrow: bool,
+    pub tritone: bool,
+    pub slash: bool,
+    pub pedal: bool,
+    pub amount: bool,
+}
+
+impl DecoPending {
+    fn of(selected: &Params, active: &Params) -> Self {
+        let (s, a) = (selected.clamped_deco(), active.clamped_deco());
+        Self {
+            secdom: s.secdom != a.secdom,
+            borrow: s.borrow != a.borrow,
+            tritone: s.tritone != a.tritone,
+            slash: s.slash != a.slash,
+            pedal: s.pedal != a.pedal,
+            amount: s.amount != a.amount,
         }
     }
 }
@@ -177,6 +227,7 @@ pub struct Pending {
     pub phrase_bars: bool,
     pub ending: bool,
     pub apply: bool,
+    pub deco: DecoPending,
     pub pad: PadPending,
     pub bass: BassPending,
     pub arp: ArpPending,
@@ -210,6 +261,7 @@ impl Pending {
             phrase_bars: s.clamped_phrase_bars() != a.clamped_phrase_bars(),
             ending: s.ending != a.ending,
             apply,
+            deco: DecoPending::of(s, a),
             pad: PadPending::of(&selected.pad, &active.pad),
             bass: BassPending::of(&selected.bass, &active.bass),
             arp: ArpPending::of(&selected.arp, &active.arp),
@@ -256,6 +308,10 @@ mod tests {
             chord_index: 0,
             bpm: 120.0,
             pending_replace,
+            manual: false,
+            queued_chord: None,
+            bridge: None,
+            landing: false,
         }
     }
 
@@ -451,7 +507,7 @@ mod tests {
         use impro_core::{Ending, Style};
         type Edit = fn(&mut Setup);
         type Mark = fn(&mut Pending);
-        let controls: [(&str, Edit, Mark); 6] = [
+        let controls: [(&str, Edit, Mark); 12] = [
             (
                 "style",
                 |s| s.params.style = Style::Modal,
@@ -481,6 +537,36 @@ mod tests {
                 |p| p.ending = true,
             ),
             ("follow", |s| s.pad.follow = false, |p| p.pad.follow = true),
+            (
+                "secdom",
+                |s| s.params.toggle_deco(crate::logic::DecoSwitch::SecDom),
+                |p| p.deco.secdom = true,
+            ),
+            (
+                "borrow",
+                |s| s.params.toggle_deco(crate::logic::DecoSwitch::Borrow),
+                |p| p.deco.borrow = true,
+            ),
+            (
+                "tritone",
+                |s| s.params.toggle_deco(crate::logic::DecoSwitch::Tritone),
+                |p| p.deco.tritone = true,
+            ),
+            (
+                "slash",
+                |s| s.params.toggle_deco(crate::logic::DecoSwitch::Slash),
+                |p| p.deco.slash = true,
+            ),
+            (
+                "pedal",
+                |s| s.params.toggle_deco(crate::logic::DecoSwitch::Pedal),
+                |p| p.deco.pedal = true,
+            ),
+            (
+                "deco amount",
+                |s| s.params.turn_deco_amount(3),
+                |p| p.deco.amount = true,
+            ),
         ];
         let expected_send = |mode| match mode {
             AcceptMode::Bar => Some(ApplyAt::NextBar),
@@ -649,6 +735,7 @@ mod tests {
         s.edit(|p| p.arp.accent = false);
         s.edit(|p| p.arp.ratchet = 2);
         s.edit(|p| p.arp.restart = ArpRestart::Free);
+        s.edit(|p| p.arp.rnd_dir = true);
         s.edit(|p| p.pad.voices = 3);
         assert!(s.sends.is_empty());
         assert_eq!(
@@ -667,6 +754,7 @@ mod tests {
                     accent: true,
                     ratchet: true,
                     restart: true,
+                    rnd_dir: true,
                 },
                 ..Pending::default()
             }

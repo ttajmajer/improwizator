@@ -74,9 +74,9 @@ const BLOCK: Duration = Duration::from_nanos(5_333_333);
 const BAR_120: Duration = Duration::from_secs(2);
 
 fn progression(degrees: &[usize]) -> Progression {
-    Progression {
-        key: Key::new(PitchClass::C, Scale::Major),
-        steps: degrees
+    Progression::diatonic(
+        Key::new(PitchClass::C, Scale::Major),
+        degrees
             .iter()
             .map(|&degree| ChordStep {
                 degree,
@@ -87,7 +87,7 @@ fn progression(degrees: &[usize]) -> Progression {
                 },
             })
             .collect(),
-    }
+    )
 }
 
 fn steps(rate: Rate, gate_permille: u16, accent: Accent) -> Rhythm {
@@ -98,7 +98,8 @@ fn steps(rate: Rate, gate_permille: u16, accent: Accent) -> Rhythm {
     }
 }
 
-/// Pad (eighth triplets), Bass (eighths) and Arp (sixteenth triplets, ratchet 4).
+/// Pad (eighth triplets), Bass (eighths) and Arp (sixteenth triplets, ratchet 4, random
+/// direction).
 fn three_parts() -> Vec<PartSpec> {
     vec![
         PartSpec {
@@ -122,6 +123,7 @@ fn three_parts() -> Vec<PartSpec> {
                 pattern: ArpPattern::UpDown,
                 octaves: 2,
                 ratchet: 4,
+                rnd_dir: true,
                 ..ArpConfig::default()
             })
         },
@@ -274,6 +276,378 @@ fn real_time_commands_do_not_allocate() {
     assert_eq!(calls, 0, "heap calls of the final Stop");
     drain(&mut engine);
     assert!(events > 10_000);
+}
+
+#[test]
+fn manual_chord_commands_do_not_allocate() {
+    let mut engine = Engine::new(Config::default());
+    let mut now = Duration::ZERO;
+    let mut events = 0u64;
+    let mut sink = |_: Timed| events += 1;
+    engine.handle_into(now, Cmd::SetSync(sync_on()), &mut sink);
+    let mut plans: Vec<Box<Plan>> = (0..4)
+        .map(|i| {
+            plan(
+                &three_parts(),
+                &[0, 3, 4, 5, 1],
+                [ChordBars::One, ChordBars::Two][i % 2],
+            )
+        })
+        .collect();
+    engine.handle_into(now, Cmd::SetManual(true), &mut sink);
+    engine.handle_into(
+        now,
+        Cmd::StartPlan {
+            plan: plans.pop().expect("plan"),
+            first_bar: 0,
+        },
+        &mut sink,
+    );
+    for _ in 0..1000 {
+        now += BLOCK;
+        engine.poll_into(now, &mut sink);
+    }
+    drain(&mut engine);
+
+    // replacements of other lengths in manual mode (a held chord past the end, NextSequence
+    // waiting for a jump)
+    let mut swaps: Vec<Box<Plan>> = (0..15)
+        .map(|i| {
+            let degrees: &[usize] = [&[0, 3][..], &[5, 1, 4], &[0, 3, 4, 5, 1]][i % 3];
+            plan(
+                &three_parts(),
+                degrees,
+                [ChordBars::Two, ChordBars::One][i % 2],
+            )
+        })
+        .collect();
+    let mut jumps = 0;
+    for round in 0..120u64 {
+        let cmd = match round % 8 {
+            0 | 3 => Cmd::NextChord,
+            1 => Cmd::QueueChord((round % 7) as u8),
+            2 => Cmd::SetManual(false),
+            4 => Cmd::SetManual(true),
+            6 => Cmd::ReplacePlan {
+                plan: swaps.pop().expect("plan"),
+                when: [ApplyAt::NextBar, ApplyAt::NextSequence, ApplyAt::Immediate]
+                    [(round / 8 % 3) as usize],
+            },
+            7 => Cmd::QueueChord(4),
+            _ => Cmd::QueueChord(2),
+        };
+        let before = engine.state().chord_index;
+        let calls = measure(|| {
+            engine.handle_into(now, cmd, &mut sink);
+            for _ in 0..(50 + round % 200) {
+                now += BLOCK;
+                engine.poll_into(now, &mut sink);
+            }
+        });
+        assert_eq!(calls, 0, "heap calls in round {round}");
+        if engine.state().chord_index != before {
+            jumps += 1;
+        }
+        if round % 40 == 39 {
+            let calls = measure(|| engine.handle_into(now, Cmd::Stop, &mut sink));
+            assert_eq!(calls, 0, "heap calls of Stop in round {round}");
+            let calls = measure(|| {
+                engine.handle_into(
+                    now,
+                    Cmd::StartPlan {
+                        plan: plans.pop().expect("plan"),
+                        first_bar: round,
+                    },
+                    &mut sink,
+                );
+            });
+            assert_eq!(calls, 0, "heap calls of Start in round {round}");
+            drain(&mut engine);
+        }
+    }
+    assert!(jumps > 15, "{jumps} chord changes");
+    assert!(engine.state().manual);
+    drain(&mut engine);
+    assert!(events > 10_000);
+}
+
+/// A bridge of two one-bar chords before `degrees`, with a landing on the tonic.
+fn bridged(parts: &[PartSpec], degrees: &[usize], chord_bars: ChordBars) -> Box<Plan> {
+    let intro = Plan::build(parts, &progression(&[2, 6]), ChordBars::One).expect("valid plan");
+    let mut landing = degrees.to_vec();
+    landing[0] = 0;
+    let landing = Plan::build(parts, &progression(&landing), chord_bars).expect("valid plan");
+    Box::new(plan(parts, degrees, chord_bars).with_intro(intro, Some(landing)))
+}
+
+#[test]
+fn bridges_do_not_allocate() {
+    let mut engine = Engine::new(Config::default());
+    let mut now = Duration::ZERO;
+    let mut events = 0u64;
+    let mut bridges = 0u32;
+    let mut sink = |_: Timed| events += 1;
+    engine.handle_into(now, Cmd::SetSync(sync_on()), &mut sink);
+    let degrees: [&[usize]; 3] = [&[5, 1, 4, 0], &[0, 3, 4], &[3, 4, 5, 1, 0]];
+    let mut swaps: Vec<Box<Plan>> = (0..60)
+        .map(|i| {
+            let bars = [ChordBars::One, ChordBars::Two, ChordBars::Four][i % 3];
+            bridged(&three_parts(), degrees[i % 3], bars)
+        })
+        .collect();
+    engine.handle_into(
+        now,
+        Cmd::StartPlan {
+            plan: plan(&three_parts(), &[0, 3, 4, 5], ChordBars::One),
+            first_bar: 0,
+        },
+        &mut sink,
+    );
+    for _ in 0..1000 {
+        now += BLOCK;
+        engine.poll_into(now, &mut sink);
+    }
+    drain(&mut engine);
+    for round in 0..48u64 {
+        let cmd = match round % 8 {
+            // a replacement while a bridge plays waits for its end
+            0 | 1 | 3 | 5 => Cmd::ReplacePlan {
+                plan: swaps.pop().expect("plan"),
+                when: ApplyAt::NextBar,
+            },
+            2 | 4 => Cmd::ReplacePlan {
+                plan: swaps.pop().expect("plan"),
+                when: ApplyAt::NextSequence,
+            },
+            6 => Cmd::ReplacePlan {
+                plan: swaps.pop().expect("plan"),
+                when: ApplyAt::Immediate,
+            },
+            _ => Cmd::SetMute {
+                part: PartId::Arp,
+                muted: round % 16 == 7,
+            },
+        };
+        let calls = measure(|| {
+            engine.handle_into(now, cmd, &mut sink);
+            for _ in 0..(200 + round % 300) {
+                now += BLOCK;
+                engine.poll_into(now, &mut sink);
+                if engine.state().bridge.is_some() {
+                    bridges += 1;
+                }
+            }
+        });
+        assert_eq!(calls, 0, "heap calls in round {round}");
+        drain(&mut engine);
+        if round % 16 == 15 {
+            let calls = measure(|| {
+                engine.handle_into(now, Cmd::Stop, &mut sink);
+                engine.handle_into(
+                    now,
+                    Cmd::StartPlan {
+                        plan: swaps.pop().expect("plan"),
+                        first_bar: round,
+                    },
+                    &mut sink,
+                );
+            });
+            assert_eq!(calls, 0, "heap calls of Stop and Start in round {round}");
+            drain(&mut engine);
+        }
+    }
+    assert!(bridges > 1000, "{bridges} blocks inside a bridge");
+    assert!(engine.state().playing);
+    let calls = measure(|| engine.handle_into(now, Cmd::Stop, &mut sink));
+    assert_eq!(calls, 0, "heap calls of the final Stop");
+    drain(&mut engine);
+    assert!(events > 10_000);
+}
+
+#[test]
+fn manual_bridges_and_chains_do_not_allocate() {
+    let mut engine = Engine::new(Config::default());
+    let mut now = Duration::ZERO;
+    let mut events = 0u64;
+    let mut bridges = 0u32;
+    let mut sink = |_: Timed| events += 1;
+    engine.handle_into(now, Cmd::SetSync(sync_on()), &mut sink);
+    engine.handle_into(now, Cmd::SetManual(true), &mut sink);
+    let degrees: [&[usize]; 3] = [&[5, 1, 4, 0], &[0, 3, 4], &[3, 4, 5, 1, 0]];
+    let mut swaps: Vec<Box<Plan>> = (0..80)
+        .map(|i| {
+            let bars = [ChordBars::One, ChordBars::Two, ChordBars::Four][i % 3];
+            if i % 5 == 4 {
+                plan(&three_parts(), degrees[i % 3], bars)
+            } else {
+                bridged(&three_parts(), degrees[i % 3], bars)
+            }
+        })
+        .collect();
+    engine.handle_into(
+        now,
+        Cmd::StartPlan {
+            plan: plan(&three_parts(), &[0, 3, 4, 5], ChordBars::One),
+            first_bar: 0,
+        },
+        &mut sink,
+    );
+    for _ in 0..1000 {
+        now += BLOCK;
+        engine.poll_into(now, &mut sink);
+    }
+    drain(&mut engine);
+    for round in 0..96u64 {
+        let cmd = match round % 8 {
+            // replacements in a row chain their bridges
+            0 | 1 | 4 => Cmd::ReplacePlan {
+                plan: swaps.pop().expect("plan"),
+                when: ApplyAt::NextBar,
+            },
+            2 => Cmd::QueueChord((round % 3) as u8),
+            3 => Cmd::NextChord,
+            5 => Cmd::ReplacePlan {
+                plan: swaps.pop().expect("plan"),
+                when: ApplyAt::NextSequence,
+            },
+            6 => Cmd::SetManual(round % 16 != 6),
+            _ => Cmd::SetMute {
+                part: PartId::Arp,
+                muted: round % 16 == 7,
+            },
+        };
+        let calls = measure(|| {
+            engine.handle_into(now, cmd, &mut sink);
+            for _ in 0..(150 + round % 250) {
+                now += BLOCK;
+                engine.poll_into(now, &mut sink);
+                if engine.state().bridge.is_some() {
+                    bridges += 1;
+                }
+            }
+        });
+        assert_eq!(calls, 0, "heap calls in round {round}");
+        drain(&mut engine);
+    }
+    assert!(bridges > 1000, "{bridges} blocks inside a bridge");
+    let calls = measure(|| engine.handle_into(now, Cmd::Stop, &mut sink));
+    assert_eq!(calls, 0, "heap calls of the final Stop");
+    drain(&mut engine);
+    assert!(events > 10_000);
+}
+
+/// Polls `bars` bars in blocks; returns the blocks that played a landing.
+fn play_bars(
+    engine: &mut Engine,
+    now: &mut Duration,
+    bars: u32,
+    sink: &mut impl FnMut(Timed),
+) -> u32 {
+    let mut landing = 0;
+    let end = *now + BAR_120 * bars;
+    while *now < end {
+        *now += BLOCK;
+        engine.poll_into(*now, &mut *sink);
+        if engine.state().landing {
+            landing += 1;
+        }
+    }
+    landing
+}
+
+#[test]
+fn landings_do_not_allocate() {
+    let hold = |mut parts: Vec<PartSpec>| {
+        parts[0].rhythm = Rhythm::Hold;
+        parts[1].rhythm = Rhythm::Hold;
+        parts
+    };
+    for manual in [false, true] {
+        for parts in [three_parts(), hold(three_parts())] {
+            let mut engine = Engine::new(Config::default());
+            let mut now = Duration::ZERO;
+            let mut events = 0u64;
+            let mut landing = 0u32;
+            let mut sink = |_: Timed| events += 1;
+            engine.handle_into(now, Cmd::SetSync(sync_on()), &mut sink);
+            engine.handle_into(now, Cmd::SetManual(manual), &mut sink);
+            let mut swaps: Vec<Box<Plan>> = [ChordBars::Two, ChordBars::One, ChordBars::Four]
+                .into_iter()
+                .map(|bars| bridged(&parts, &[5, 1, 4, 0], bars))
+                .collect();
+            let other = plan(&parts, &[3, 4, 5, 1], ChordBars::One);
+            let first = plan(&parts, &[0, 3, 4, 5], ChordBars::One);
+            let restart = plan(&parts, &[0, 3, 4, 5], ChordBars::One);
+            let calls = measure(|| {
+                engine.handle_into(
+                    now,
+                    Cmd::StartPlan {
+                        plan: first,
+                        first_bar: 0,
+                    },
+                    &mut sink,
+                );
+                let replace = |plan| Cmd::ReplacePlan {
+                    plan,
+                    when: ApplyAt::NextBar,
+                };
+                // a landing that ends by itself (auto) or with a jump (manual)
+                engine.handle_into(now, replace(swaps.pop().expect("plan")), &mut sink);
+                landing += play_bars(&mut engine, &mut now, 5, &mut sink);
+                engine.handle_into(
+                    now,
+                    Cmd::SetMute {
+                        part: PartId::Bass,
+                        muted: true,
+                    },
+                    &mut sink,
+                );
+                engine.handle_into(
+                    now,
+                    Cmd::SetMute {
+                        part: PartId::Bass,
+                        muted: false,
+                    },
+                    &mut sink,
+                );
+                engine.handle_into(now, Cmd::NextChord, &mut sink);
+                landing += play_bars(&mut engine, &mut now, 6, &mut sink);
+                // a landing ended by another plan
+                engine.handle_into(now, replace(swaps.pop().expect("plan")), &mut sink);
+                landing += play_bars(&mut engine, &mut now, 3, &mut sink);
+                engine.handle_into(
+                    now,
+                    Cmd::ReplacePlan {
+                        plan: other,
+                        when: ApplyAt::Immediate,
+                    },
+                    &mut sink,
+                );
+                landing += play_bars(&mut engine, &mut now, 2, &mut sink);
+                // a landing ended by Stop and Start
+                engine.handle_into(now, replace(swaps.pop().expect("plan")), &mut sink);
+                landing += play_bars(&mut engine, &mut now, 3, &mut sink);
+                engine.handle_into(now, Cmd::Stop, &mut sink);
+                engine.handle_into(
+                    now,
+                    Cmd::StartPlan {
+                        plan: restart,
+                        first_bar: 0,
+                    },
+                    &mut sink,
+                );
+                landing += play_bars(&mut engine, &mut now, 2, &mut sink);
+                engine.handle_into(now, Cmd::Stop, &mut sink);
+            });
+            assert_eq!(calls, 0, "heap calls, manual {manual}");
+            drain(&mut engine);
+            assert!(
+                landing > 3 * 375,
+                "manual {manual}: {landing} blocks of a landing"
+            );
+            assert!(events > 1000);
+        }
+    }
 }
 
 /// Deterministic xorshift generator.
@@ -587,8 +961,9 @@ fn run_scenario(seed: u64, bars: u32, real_time: bool) -> Digest {
 const GOLDEN: [(u64, Digest); 8] = [
     (
         1,
+        // an Immediate swap at 193.086 s releases the Hold Bass before the Pad's retrigger
         Digest {
-            hash: 0x9A80_ADB5_EFD1_89B6,
+            hash: 0xDFB7_5BC4_AEC5_F922,
             events: 17500,
         },
     ),

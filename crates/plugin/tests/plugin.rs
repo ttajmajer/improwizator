@@ -185,7 +185,7 @@ fn triggers_never_change_the_state() {
         .iter()
         .filter(|p| p.kind == ParamKind::Trigger)
         .collect();
-    assert_eq!(triggers.len(), 2);
+    assert_eq!(triggers.len(), TriggerAction::COUNT);
     assert_eq!(
         param_by_id(TRIGGER_RANDOMIZE_SEED)
             .unwrap()
@@ -329,6 +329,45 @@ fn invalid_utf8_does_not_panic() {
 }
 
 #[test]
+fn old_blob_without_deco_keys_keeps_decorations_off() {
+    let state = PluginState::from_bytes(b"impro-state v1\nkey=2\n").unwrap();
+    let d = &state.setup.params.deco;
+    assert!(!d.secdom && !d.borrow && !d.tritone && !d.slash && !d.pedal);
+    assert_eq!(d.amount, 5);
+}
+
+#[test]
+fn old_blob_without_manual_key_keeps_it_off() {
+    let state = PluginState::from_bytes(b"impro-state v1\nkey=2\n").unwrap();
+    assert!(!state.setup.params.manual);
+}
+
+#[test]
+fn old_blob_without_key_change_key_means_jump() {
+    let state = PluginState::from_bytes(b"impro-state v1\nkey=2\n").unwrap();
+    assert_eq!(
+        state.setup.params.key_change,
+        impro_model::logic::KeyChange::Jump
+    );
+}
+
+#[test]
+fn chord_triggers_map_to_actions() {
+    use impro_plugin::{TRIGGER_CHORD_1, TRIGGER_CHORD_8, TRIGGER_NEXT_CHORD};
+    let action = |id| param_by_id(id).unwrap().trigger_action();
+    assert_eq!(action(TRIGGER_NEXT_CHORD), Some(TriggerAction::NextChord));
+    assert_eq!(action(TRIGGER_CHORD_1), Some(TriggerAction::Chord(0)));
+    assert_eq!(action(TRIGGER_CHORD_8), Some(TriggerAction::Chord(7)));
+    assert_eq!(PARAMS.len(), 62);
+}
+
+#[test]
+fn old_blob_without_rnd_dir_key_keeps_it_off() {
+    let state = PluginState::from_bytes(b"impro-state v1\nkey=2\n").unwrap();
+    assert!(!state.setup.arp.rnd_dir);
+}
+
+#[test]
 fn out_of_range_values_are_clamped() {
     let blob = "impro-state v1\n\
         key=99\nscale=-4\nbars=1000\ntempo_fallback=9999\nstyle=7\n\
@@ -399,6 +438,9 @@ fn golden_blob_keeps_loading() {
     assert_eq!(p.ending, impro_core::Ending::Half);
     assert_eq!(p.seed, 0xdead_beef_cafe_f00d);
     assert_eq!(state.accept, AcceptMode::Bar);
+    let d = &p.deco;
+    assert!(d.secdom && !d.borrow && d.tritone && !d.slash && d.pedal);
+    assert_eq!(d.amount, 8);
 
     let pad = &state.setup.pad;
     assert!(pad.muted && !pad.follow);
@@ -426,6 +468,7 @@ fn golden_blob_keeps_loading() {
     assert_eq!(arp.pattern, ArpPattern::custom(&[1, 3, 2, 4]));
     assert_eq!(arp.position, 72);
     assert_eq!(arp.restart, ArpRestart::Free);
+    assert!(arp.rnd_dir);
 
     build_plan(&state.setup).expect("golden settings build a plan");
 }

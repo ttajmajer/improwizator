@@ -126,7 +126,7 @@ nie rozdziela części. Jedna instancja: `RIG_N=1 scripts/test-rig.sh up`.
 ![Panel](img/panel-pl.png)
 
 Układ: pośrodku ekran główny HARMONIA, po lewej BASS nad ARP, po prawej PAD nad płytą GENERATOR.
-Okno ma ok. 1530x616 jednostek i skaluje się z zachowaniem proporcji; minimum 1020x416.
+Okno ma ok. 1530x660 jednostek i skaluje się z zachowaniem proporcji; minimum 1020x440.
 
 ### Sterowanie myszą
 
@@ -156,6 +156,18 @@ Okno ma ok. 1530x616 jednostek i skaluje się z zachowaniem proporcji; minimum 1
 - **START / STOP:** uruchamia i zatrzymuje (przycisk zmienia napis).
 - **ZASTOSUJ:** aktywny tylko w trybie SEKW.+OK, gdy czekają zmiany (wtedy miga).
 - **PANIC:** wycisza wszystkie brzmiące nuty (sekcja 6).
+- **RĘCZNIE:** klawisz trybu ręcznego (opis niżej).
+- **DALEJ >:** skok do następnego akordu (tylko tryb ręczny).
+
+#### Tryb ręczny
+
+Klawisz RĘCZNIE działa od razu (nie podlega trybom akceptacji i niczego nie restartuje). Gdy świeci, akord trwa, dopóki go nie zmienisz:
+
+- Klik w pad progresji (tylko w trybie ręcznym; w AUTO nic nie robi) albo DALEJ > ustawia skok. Skok następuje na początku następnego taktu.
+- Pad oczekujący miga, a wyświetlacz pokazuje `RĘCZNIE → N` (N: numer akordu, od 1). Kolejny klik przed taktem zmienia cel skoku.
+- Powrót ręczny → auto: progresja gra dalej od następnego akordu po trzymanym.
+- Pętla trzymanego akordu nie losuje kierunku Arpa (LOS. KIER.).
+- Wtyczka: te same skoki wyzwalają triggery `trigger.next_chord` (902) i `trigger.chord_1..8` (903-910). MIDI learn można ustawić na DALEJ i na pady 1-8. Po relokacji hosta (skok kursora, pętla) progresja startuje od akordu 1.
 
 ### Płyta BASS
 
@@ -178,6 +190,8 @@ Okno ma ok. 1530x616 jednostek i skaluje się z zachowaniem proporcji; minimum 1
 - **Długość kroku:** 1/8, 1/16 (domyślnie), 1/8T, 1/16T. Arp nie ma trybu HOLD.
 - **AKCENT:** jak w basie (domyślnie włączony).
 - **CIĄGŁY:** świeci: cykl biegnie przez zmiany akordów; zgaszony (domyślnie): cykl startuje od początku z każdym akordem.
+- **LOS. KIER. (RND DIR):** świeci: kierunek jest losowany przy każdej zmianie akordu spośród UP, DOWN, UP-DN, 1-3-2-4, nigdy ten sam dwa razy z rzędu.
+  Pierwszy akord po START gra wzór wybrany na płycie; pętla trzymanego akordu (np. HOLD, tryb ręczny) nie losuje ponownie. Domyślnie zgaszony.
 - Arp gra akordy progresji; dolna granica okna to stałe C4 (60), bez kontrolki.
 
 ### Płyta PAD
@@ -200,6 +214,8 @@ Okno ma ok. 1530x616 jednostek i skaluje się z zachowaniem proporcji; minimum 1
 - **NAPIĘCIE:** 0-10, domyślnie 5.
 - **FRAZA:** 2-8 taktów, domyślnie 4.
 - **KONIEC FRAZY:** PĘTLA (domyślnie), AUTENTYCZNA (V-I), PLAGALNA (IV-I), PÓŁKADENCJA (na V).
+- **GĘSTOŚĆ:** 0-10, domyślnie 5; czwarte pokrętło płyty (opis w rozdziale 5).
+- **DEKORACJE HARMONII:** rząd pięciu przełączników z diodą: DOM.WT, POŻYCZ., TRYTON, PEDAŁ, PRZEWR. (opis w rozdziale 5, „Dekoracje harmonii").
 
 Mute, trasa i velocity działają od razu, tak samo GATE (Bass, Arp). Wszystko inne jest zmianą strukturalną.
 
@@ -238,6 +254,48 @@ Szczegóły:
 - **Miganie:** czekający wybór miga, a dotychczas grana opcja zostaje zapalona. Pokrętło w oczekiwaniu przełącza obraz
   między nową a grającą wartością. Wyświetlacz pokazuje `OCZEKUJE` (zmiana jest w silniku) albo `CZEKA NA ZASTOSUJ`.
 
+### Zmiana tonacji: SKOK i MOST
+
+Przełącznik **ZMIANA: SKOK / MOST** przy klawiszach TONACJA (domyślnie SKOK; parametr 118, klucz MIDI learn `key_change`).
+
+- **SKOK:** stare zachowanie, nowa progresja wchodzi od razu według trybu akceptacji (sekcja 4).
+- **MOST:** zmiana tonacji lub skali gra najpierw 2-taktowy most (akord na takt) dobrany do odległości między tonacjami,
+  potem nowa progresja. Pierwszy akord nowej progresji jest wtedy zawsze I (tylko w pierwszym przebiegu; dalej progresja
+  gra normalnie). Bas w moście gra pierwiastki akordów mostu także w trybie TONACJA.
+
+Przykłady z C (nazwy akordów jak na padach):
+
+| Cel | Most | Reguła |
+|---|---|---|
+| C → Cm | Fm – G7 | ta sama pryma, zmiana skali |
+| C → Am | Dm – E7 | równoległa/względna, kadencja nowej tonacji |
+| C → G | Am – D7 | sąsiad na kole kwintowym |
+| C → F | Dm – C7 | sąsiad na kole kwintowym |
+| C → Db | G#7sus4 – G#7 | półton wyżej |
+| C → D | Em7 – A7 | sekunda wielka |
+| C → E | C/E – B7 | tercja wielka |
+| C → F# | G#m7 – C#7 | trytonus |
+| skale modalne | akord charakterystyczny skali | np. C → C dorycka: F – Bb |
+
+Zawsze kończy się kadencją nowej tonacji (V7 dla DUR i MOLL, dla trybów modalnych akord charakterystyczny: bVII, bII albo II).
+
+**Moment wejścia:**
+
+| Tryb | Zachowanie |
+|---|---|
+| TAKT | most od następnego taktu |
+| SEKW. | most zamiast 2 ostatnich taktów sekwencji (gdy za późno: po sekwencji) |
+| SEKW.+OK | po zatwierdzeniu ZASTOSUJ, jak w SEKW. |
+| RĘCZNIE | most od następnego taktu; w czasie mostu pady i DALEJ są ignorowane, po moście trzymany jest akord I |
+
+Druga zmiana tonacji w czasie mostu tworzy łańcuch (kolejny most do nowego celu). Natychmiastowe zmiany, STOP i START przerywają most.
+
+**Wyświetlacz i pady:** czekający most pokazuje `MOST → G`, grający `MOST C→G 1/2`. Pady w moście są przygaszone, pad 1 miga
+z etykietą I, a w lądowaniu świeci. **Diody TONACJA** podpowiadają pokrewne tonacje: bliskie na kole kwintowym świecą jaśniej
+(do 3 kwint), tonacja równoległa/względna na zielono.
+
+**Wtyczki:** most gra także w VST3, CLAP i LV2 (z transportem hosta; po relokacji transportu bez mostu).
+
 ## 5. Generator progresji
 
 Generator jest czysty i deterministyczny: **to samo ziarno i te same ustawienia (tonacja, skala, TAKTY, styl, suwaki,
@@ -272,6 +330,35 @@ IMPRO_LANG=en|pl cargo run -p app --release                # język interfejsu
 w nagłówku panelu zmienia go w trakcie działania).
 Pozostałe `IMPRO_RT_PRIO` i `IMPRO_SYNC_BARS` czytają wyłącznie testy i pomiary jittera (`crates/midi/src/scheduler.rs`,
 `crates/midi/tests/sync_jitter.rs`), aplikacja ich nie używa.
+
+### Dekoracje harmonii
+
+Rząd DEKORACJE HARMONII w płycie GENERATOR ma pięć przełączników z diodą, a GĘSTOŚĆ jest czwartym pokrętłem płyty (pasa pełnej szerokości już nie ma). Dekoracje zamieniają
+niektóre akordy gotowej progresji na akordy spoza skali, odwrócenia i pedały. Nigdy nie dodają ani nie usuwają akordów
+i nie ruszają pierwszego akordu. Wszystko wyłączone (albo GĘSTOŚĆ 0) daje progresję identyczną jak bez dekoracji.
+Przykłady w C-dur dla progresji C Am F G:
+
+- **DOM.WT (SEC.DOM):** dominanta wtórna przed akordem durowym lub molowym, który nie jest toniką: V7/x zamiast poprzedniego akordu
+  (przed Am gra E7, przed Dm gra A7). Przy ZŁOŻONOŚCI od 3 bywa całe ii-V/x (np. Em7 A7 przed Dm). Etykieta „V7/ii · A7".
+- **POŻYCZ. (BORROW):** akord z równoległej tonacji (dur pożycza z molu, moll z duru), o tej samej funkcji: w C-dur IV jako iv (Fm),
+  ii jako iiø7, V przed tonią jako bVII (Bb, „backdoor"), vi jako bVI (Ab), iii jako bIII (Eb). W molu: v jako V7, iv jako IV.
+  Dochodzą tercja pikardyjska (zakończenie molowej tonacji na akordzie durowym) i ciąg bVI-bVII-I (Ab Bb C).
+- **TRYTON (TRITONE):** dominanta rozwiązująca się o kwintę w dół zamienia się w dominantę o tryton dalej: G7 przed C staje się Db7.
+  Etykieta „SubV · Db7". Może też zastąpić dominantę wtórną.
+- **PEDAŁ (PEDAL):** 2-4 kolejne akordy nad wspólnym basem: tonika na początku (C, F/C, C) albo dominanta przed kadencją.
+  Etykieta np. „V/ped · G/C". Żaden z akordów pedału nie ma dźwięku o półton nad basem.
+- **PRZEWR. (SLASH):** trzecia, kwinta lub septyma akordu w basie, tak by bas szedł stopniem (1-2 półtony) do basu następnego akordu:
+  C/E przed F, A7/C# przed Dm. Etykieta „I/3 · C/E". Nie dotyczy akordów sus ani akordów pedału.
+- **GĘSTOŚĆ:** 0-10, domyślnie 5 (0 = bez dekoracji). Pułap zamian harmonicznych (DOM.WT, POŻYCZ., TRYTON) to `ceil(TAKTY x GĘSTOŚĆ / 20)`:
+  przy 8 akordach GĘSTOŚĆ 5 pozwala na 2 zamiany, 10 na 4. PRZEWR. i PEDAŁ zmieniają tylko bas i nie liczą się do pułapu.
+  Styl progresji zmienia szanse (MODALNY rzadziej dodaje dominanty i SubV, a częściej pożycza akordy).
+- **Etykiety padów:** pad zmienionego akordu pokazuje funkcję i akord, np. „V7/ii · A7", „SubV · Db7", „I/3 · C/E", „V/ped · G/C".
+- **Tryb akceptacji:** zmiana przełącznika lub GĘSTOŚCI jest zmianą strukturalną: czeka według trybu akceptacji jak zmiana STYLU (rozdział 4),
+  a kontrolka miga do czasu zastosowania. Ziarno i ustawienia nadal wyznaczają progresję jednoznacznie.
+- **Ograniczenie basu:** PRZEWR. i PEDAŁ słychać tylko, gdy płyta BASS gra prymę akordu (BAS: AKORD, w parametrach `Bass Root` = Chord).
+  W trybie TONACJA bas gra prymę tonacji i ich nie wykonuje (etykieta pada i tak pokazuje basowy dźwięk).
+- **MIDI learn i wtyczki:** przełączniki i GĘSTOŚĆ mają klucze `deco.secdom`, `deco.borrow`, `deco.tritone`, `deco.slash`, `deco.pedal`, `deco.amount`
+  i parametry hosta 111-116. Domyślnie wszystko wyłączone; stary projekt lub stan wtyczki bez tych pól ładuje się bez dekoracji.
 
 ## 6. Bezpieczeństwo nut
 
@@ -323,9 +410,9 @@ pw-metadata -n settings 0 clock.force-quantum 0     # powrót do domyślnego
 - Jitter bez priorytetu czasu rzeczywistego: wątek pod obciążeniem CPU gubi terminy (rząd 6 ms, maks. 8-14 ms; dla zegara MIDI maks. 4-10 ms w pomiarze pod obciążeniem). Możliwe rozwiązania (rtkit, kolejka
   czasowa ALSA) są w planach. Przez most PipeWire dochodzi quantum.
 - Zegar MIDI: silnik gotowy i zmierzony, brak obsługi w GUI (brak portu `improwizator-sync:sync`, pusty pasek ZEGAR MIDI).
-- Generator: tylko style Klasyk, Pop, Modalny i akordy ze skali. Akordy pożyczone, dominanty wtórne oraz style Jazz, Blues,
-  Ambient/Film nie są zaimplementowane; suwak pożyczonych jest zarezerwowany i ma wartość 0.
-  Akord co pół taktu też nie.
+- Generator: style Klasyk, Pop, Modalny; akordy spoza skali dają tylko DEKORACJE HARMONII (rozdział 5). Style Jazz, Blues,
+  Ambient/Film nie są zaimplementowane. Akord co pół taktu też nie.
+- PRZEWR. i PEDAŁ działają tylko przy basie w trybie AKORD (w trybie TONACJA bas ich nie gra).
 - PANIC nie zatrzymuje odtwarzania (decyzja autora).
 - Arp nie ma HOLD ani kontrolki pozycji; Pad nie ma kontrolki GATE.
 
@@ -400,7 +487,7 @@ progresję.
 
 ### Parametry
 
-Wszystkie 44 parametry, wszystkie automatyzowalne. Nazwy host pokazuje tak, jak w tabeli (po angielsku). ID
+Wszystkie 62 parametrów, wszystkie automatyzowalne. Nazwy host pokazuje tak, jak w tabeli (po angielsku). ID
 nie zmienia się między wersjami (jest zapisane w projektach hosta); nowe parametry tylko się dopisuje.
 „Promil kroku” oznacza, że 1000 to nuta długa jak krok.
 
@@ -419,6 +506,14 @@ nie zmienia się między wersjami (jest zapisane w projektach hosta); nowe param
 | 108 | Phrase Length (bars) | 2 to 8 | 4 |
 | 109 | Phrase Ending | Loop, Authentic, Plagal, Half | Loop |
 | 110 | Apply Changes | From bar, From sequence, From sequence + Apply | From sequence + Apply |
+| 111 | Secondary Dominants | Off, On | Off |
+| 112 | Borrowed Chords | Off, On | Off |
+| 113 | Tritone Substitution | Off, On | Off |
+| 114 | Slash Bass | Off, On | Off |
+| 115 | Pedal Bass | Off, On | Off |
+| 116 | Decoration Density | 0 to 10 | 5 |
+| 117 | Manual Chords | Off, On | Off |
+| 118 | Key Change | Jump, Bridge | Jump |
 
 **Pad (2xx)**
 
@@ -465,6 +560,7 @@ nie zmienia się między wersjami (jest zapisane w projektach hosta); nowe param
 | 408 | Arp Accent | Off, On | On |
 | 409 | Arp Continuous | Off, On | Off |
 | 410 | Arp Ratchet | 1 to 4 | 1 |
+| 411 | Arp Random Direction | Off, On | Off |
 
 **Wyzwalacze (9xx)**
 
@@ -472,6 +568,8 @@ nie zmienia się między wersjami (jest zapisane w projektach hosta); nowe param
 |---|---|---|---|
 | 900 | Randomize Seed | trigger | - |
 | 901 | Apply | trigger | - |
+| 902 | Next Chord (`trigger.next_chord`) | trigger | - |
+| 903-910 | Jump to Chord 1..8 (`trigger.chord_1..8`) | trigger | - |
 
 Uwagi:
 
@@ -487,7 +585,7 @@ Dotąd przetestowano: **Ardour 9.8 (VST3)**: wyjście MIDI na kanałach 1, 2 i 3
 Ardour sam wysyła All Notes Off. **Niesprawdzone:** Reaper, Bitwig, Carla; w Qtractorze wtyczka się ładuje, ale
 w krótkim teście nie zaobserwowano MIDI. Lista kontrolna dla Twojego hosta:
 
-1. Wtyczka pojawia się po przeskanowaniu i ładuje bez błędów; ogólny panel pokazuje 44 parametry.
+1. Wtyczka pojawia się po przeskanowaniu i ładuje bez błędów; ogólny panel pokazuje 62 parametrów.
 2. Odtwarzanie: z wyjścia MIDI płyną nuty (użyj monitora MIDI lub syntezatora) na kanałach 1, 2 i 3.
 3. Pierwszy akord startuje dokładnie na takcie hosta, także gdy zaczynasz od środka taktu.
 4. Stop: nuty milkną od razu i nic nie wisi.
@@ -507,7 +605,67 @@ w krótkim teście nie zaobserwowano MIDI. Lista kontrolna dla Twojego hosta:
 VST jest zastrzeżonym znakiem towarowym firmy Steinberg Media Technologies GmbH.
 (VST is a registered trademark of Steinberg Media Technologies GmbH.)
 
-## 10. Komendy dewelopera
+## 10. MIDI learn
+
+MIDI learn pozwala sterować panelem z kontrolera MIDI (klawiatury z pokrętłami, padów). Działa w aplikacji i we wtyczkach VST3/CLAP;
+w LV2 działają mapy wczytane ze stanu (bez uczenia).
+
+### Uczenie
+
+1. Kliknij kontrolkę **prawym przyciskiem**. Menu: `MIDI LEARN`, `CLEAR MAPPING` (gdy jest mapowanie), `CANCEL` (gdy kontrolka jest uzbrojona).
+2. Kontrolka pulsuje na bursztynowo, a na ekranie panelu widać `LEARN: ...`. Ruszaj pokrętłem albo naciśnij klawisz kontrolera:
+   pierwszy komunikat staje się źródłem. Naraz uzbrojona jest tylko jedna kontrolka.
+3. Mapowanie oznacza kropka (LED) przy kontrolce; podpowiedź pokazuje źródło, np. `MIDI: CC 74, kanał 1`.
+   Ruch pokrętła na kontrolerze przesuwa pierścień w panelu.
+
+Anulowanie: `CANCEL`, `Esc`, ponowne `MIDI LEARN` na tej samej kontrolce albo uzbrojenie innej.
+
+| Kontrolka | Przyjmuje |
+|---|---|
+| Pokrętła, wybory (skala, tonacja, typ akordu itd.), liczby | **tylko CC** (wartość 0-127 skaluje się do zakresu parametru; wybór: `floor(cc * n / 128)`) |
+| Przełączniki (Bool, np. MUTE, SMOOTH) | CC (>= 64 = włączony) albo **Note On** (przełącza) |
+| Przyciski i wyzwalacze (APPLY, RANDOM SEED; w aplikacji START/STOP, PANIC) | Note On albo CC (odpala przy przejściu przez 64 w górę) |
+
+Note Off, pitch bend, Program Change, aftertouch i zegar MIDI są ignorowane. Próba nauczenia pokrętła nutą kończy się komunikatem
+(wymagany CC).
+
+Reguły mapowań:
+- **Jedno źródło = jeden cel.** Nauczenie źródła zajętego przez inną kontrolkę **przenosi** mapowanie (z komunikatem);
+  nauczenie kontrolki, która już ma źródło, podmienia to źródło.
+- **Kanał:** mapowanie pamięta kanał, na którym je nauczono. Globalny przełącznik `OMNI` (domyślnie wyłączony) przyjmuje dowolny kanał.
+- **Brak soft takeover:** wartość skacze do położenia pokrętła kontrolera przy pierwszym ruchu.
+
+### Aplikacja
+
+- Wejście MIDI to domyślnie wirtualny port ALSA-seq `improwizator-in`. Podłącz do niego kontroler:
+  `aconnect -l` (lista), `aconnect <kontroler>:0 improwizator-in:0` albo `pw-link` w PipeWire.
+- Link `MIDI IN` w nagłówku otwiera okno: wybór portu (wirtualny albo wskazany port wejściowy; gdy port zniknie, aplikacja wraca do wirtualnego),
+  przełącznik `OMNI` i `CLEAR ALL` (usuwa wszystkie mapowania). Wskaźnik `MIDI IN` miga przy każdym komunikacie.
+- W aplikacji można dodatkowo mapować START/STOP i PANIC (akcje) oraz pokrętło TEMPO.
+- Mapy, `OMNI` i wybór portu zapisują się od razu do pliku `$XDG_CONFIG_HOME/improwizator/midi-learn.conf`
+  (bez `XDG_CONFIG_HOME`: `~/.config/improwizator/midi-learn.conf`), niezależnie od sesji; po restarcie wracają.
+  Format tekstowy (`impro-learn v1`), jedna linia na mapowanie: `map=cc:1:74=pad.velocity` (rodzaj, kanał 1-16 lub `*`, numer, klucz parametru).
+- **Tryby akceptacji:** zmiana z MIDI przechodzi tą samą drogą co zmiana myszą (rozdział 4). W TAKT i SEKW. zmiany strukturalne
+  czekają na granicę taktu lub sekwencji; w SEKW.+OK czekają na `ZASTOSUJ`. Velocity, gate, mute i trasa działają od razu.
+- Zmienna `IMPRO_DEBUG_MIDI=1` wypisuje na stderr efekt każdego komunikatu z wejścia (diagnostyka).
+
+### Wtyczki VST3 i CLAP
+
+- Uczenie z edytora wtyczki, tak jak w aplikacji. Mapy są częścią stanu projektu (pole `midi-learn`); stare projekty bez tego pola mają pustą mapę.
+- Wtyczka wystawia hostowi **2080 ukrytych parametrów MIDI CC** (mechanizm `IMidiMapping`); są potrzebne, żeby host przekazywał CC. Nie ma ich
+  na liście parametrów do automatyki i można je ignorować.
+- Pokrętło TEMPO mapuje parametr `tempo_fallback` („Tempo (when host has none)”): działa tylko wtedy, gdy host nie podaje tempa. START/STOP i PANIC są tylko w aplikacji.
+- **Zmiany z MIDI nie są zgłaszane hostowi.** Wtyczka gra nową wartością, ale suwak w ogólnym panelu hosta pokazuje starą, a automatyka
+  w trybie Read może ją nadpisać. Zapis stanu jest poprawny.
+- **Zmiana mapy nie oznacza projektu jako zmienionego** (host o niej nie wie): po nauczeniu zapisz projekt ręcznie.
+- Ograniczenie: ten sam numer CC lub nuty na dwóch kanałach: działa tylko jedno mapowanie.
+
+### Wtyczka LV2
+
+Port `midi_in` (wejście atomowe MIDI) przyjmuje CC i Note On. LV2 nie ma edytora, więc nie ma uczenia: mapy wczytują się ze stanu
+(właściwość `urn:improwizator:learn`). Mapa z VST3 nie przenosi się automatycznie.
+
+## 11. Komendy dewelopera
 
 ```
 cargo build --release -p app

@@ -20,20 +20,34 @@
 //! time-signature warning and the host tempo come from the core's [`Monitor`], which reads
 //! atomics the audio thread and the builder write; the audio thread never waits for the editor.
 //!
+//! # MIDI learn
+//!
+//! The panel's learn actions go to [`EditorLearn`], which arms the audio thread's capture
+//! ([`LearnHub::shared`]), takes the captured source on the next frames and, if the armed target
+//! accepts it, saves the mapping in the hub (the audio thread's table follows at once). The
+//! plugin keeps no host-visible trace of a mapping change: the host is not told that the project
+//! changed.
+//!
 //! # Language
 //!
 //! The panel language is a setting of the plugin instance saved with the project. It is set
 //! for the editor's GUI thread at the start of every frame.
 
-use crate::params::ImproParams;
+use crate::params::{ImproParams, LearnHub};
 use impro_engine::ApplyAt;
 use impro_model::accept::{self, AcceptMode};
 use impro_model::i18n::{self, Lang, Notice};
-use impro_model::logic::{ChordLabel, View};
+use impro_model::logic::{bridge_view_of, BridgeView, ChordLabel, View};
 use impro_model::logic_parts::{build_plan, needs_restart, PartsView, PlanError, Setup};
 use impro_model::pending::{Pending, Playing};
-use impro_plugin::{Feedback, Monitor, PluginState, PARAMS, TRIGGER_APPLY, TRIGGER_RANDOMIZE_SEED};
-use impro_ui::{panel, Panel, PanelHost, PanelView, UiAction};
+use impro_plugin::learn::{
+    Action, AppParam, Learned, Learner, Mapping, MidiMsg, Source, SourceKind, Target,
+};
+use impro_plugin::{
+    Bridges, Feedback, Monitor, PluginState, PARAMS, TRIGGER_APPLY, TRIGGER_CHORD_1,
+    TRIGGER_NEXT_CHORD, TRIGGER_RANDOMIZE_SEED,
+};
+use impro_ui::{panel, LearnNotice, LearnView, Panel, PanelHost, PanelView, UiAction};
 use nice_plug::context::gui::GuiContext;
 use nice_plug::prelude::ParamPtr;
 
@@ -92,14 +106,23 @@ pub fn command_of(action: UiAction) -> Option<EditorCommand> {
     match action {
         UiAction::Apply => Some(EditorCommand::Pulse(TRIGGER_APPLY)),
         UiAction::RandomizeSeed => Some(EditorCommand::Pulse(TRIGGER_RANDOMIZE_SEED)),
+        UiAction::NextChord => Some(EditorCommand::Pulse(TRIGGER_NEXT_CHORD)),
+        UiAction::JumpTo(k) => {
+            let id = TRIGGER_CHORD_1 + u32::try_from(k).ok().filter(|k| *k < 8)?;
+            Some(EditorCommand::Pulse(id))
+        }
         UiAction::SetLang(lang) => Some(EditorCommand::SetLang(lang)),
-        UiAction::Start
+        UiAction::ToggleManual
+        | UiAction::Start
         | UiAction::Stop
         | UiAction::Panic
         | UiAction::ToggleMidiPorts
         | UiAction::TempoChanged
         | UiAction::AcceptModeChanged
-        | UiAction::RouteStepped(_) => None,
+        | UiAction::RouteStepped(_)
+        | UiAction::LearnArm(_)
+        | UiAction::LearnCancel
+        | UiAction::LearnClear(_) => None,
     }
 }
 
@@ -267,6 +290,186 @@ impl Labels {
     }
 }
 
+/// How long a learn notice stays on the screen.
+pub const LEARN_NOTICE_SECONDS: f64 = 2.0;
+
+/// The plugin parameter behind the panel's TEMPO knob (`app.bpm` in the application).
+const TEMPO_KEY: &str = "tempo_fallback";
+
+/// The learn target of a panel control key. `None` for keys that have no target in a plugin: the
+/// `action.*` controls (the transport follows the host) and unknown keys.
+pub fn target_of_key(key: &str) -> Option<Target> {
+    match key {
+        "app.bpm" => Target::param(TEMPO_KEY),
+        k if k.starts_with("action.") => None,
+        k => Target::param(k),
+    }
+}
+
+/// The panel control key of a mapped target, the inverse of [`target_of_key`].
+fn key_of_target(target: Target) -> &'static str {
+    match target {
+        Target::Param(TEMPO_KEY) | Target::App(AppParam::Bpm) => "app.bpm",
+        Target::Param(key) => key,
+        Target::Action(Action::StartStop) => "action.start_stop",
+        Target::Action(Action::Panic) => "action.panic",
+    }
+}
+
+/// A source as the panel shows it: `CC 74 · ch 1`.
+pub fn describe_source(source: Source) -> String {
+    let kind = match source.kind {
+        SourceKind::Cc => "CC",
+        SourceKind::Note => "Note",
+    };
+    format!("{kind} {} · ch {}", source.number, source.channel + 1)
+}
+
+/// What the learn line of the screen reports besides the prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LearnNote {
+    NeedsCc,
+    /// The source was mapped to the control with this key before.
+    Moved(&'static str),
+}
+
+/// The editor's MIDI learn state: what the panel armed, the mappings it shows and the notice.
+#[derive(Debug, Default)]
+pub struct EditorLearn {
+    learner: Learner,
+    /// Panel key of the armed control.
+    armed_key: Option<&'static str>,
+    /// (panel key, source description) of the mapped controls.
+    mapped: Vec<(&'static str, String)>,
+    /// The notice and the time it goes off.
+    note: Option<(LearnNote, f64)>,
+}
+
+impl EditorLearn {
+    /// Handles a panel learn action; other actions are ignored.
+    pub fn on_action(&mut self, action: UiAction, hub: &LearnHub, now: f64) {
+        match action {
+            UiAction::LearnArm(key) => {
+                let Some(target) = target_of_key(key) else {
+                    return;
+                };
+                self.learner.arm(target);
+                self.armed_key = Some(key);
+                self.note = None;
+                hub.shared.arm();
+            }
+            UiAction::LearnCancel => self.disarm(hub),
+            UiAction::LearnClear(key) => {
+                let Some(target) = target_of_key(key) else {
+                    return;
+                };
+                let mut config = hub.config();
+                if config.map.remove_target(target) {
+                    hub.set_config(&config);
+                }
+                self.note = None;
+                self.refresh(hub, now);
+            }
+            _ => {}
+        }
+    }
+
+    /// Takes what the audio thread captured and refreshes the shown mappings and notice.
+    pub fn poll(&mut self, hub: &LearnHub, now: f64) {
+        if let Some(source) = hub.shared.take_captured() {
+            if let Some(target) = self.learner.armed() {
+                self.accept(source, target, hub, now);
+            }
+        }
+        self.refresh(hub, now);
+    }
+
+    /// The editor closes: nothing stays armed.
+    pub fn close(&mut self, hub: &LearnHub) {
+        self.disarm(hub);
+        self.note = None;
+    }
+
+    fn disarm(&mut self, hub: &LearnHub) {
+        self.learner.cancel();
+        self.armed_key = None;
+        hub.shared.cancel();
+    }
+
+    fn accept(&mut self, source: Source, target: Target, hub: &LearnHub, now: f64) {
+        let msg = MidiMsg {
+            kind: source.kind,
+            number: source.number,
+            channel: source.channel,
+            value: 0,
+        };
+        let mut config = hub.config();
+        match self.learner.feed(&msg, &mut config.map) {
+            Some(Learned::Mapped { displaced, .. }) => {
+                hub.set_config(&config);
+                self.armed_key = None;
+                self.note = moved_from(&displaced, source, target)
+                    .map(|key| (LearnNote::Moved(key), now + LEARN_NOTICE_SECONDS));
+            }
+            Some(Learned::Rejected(_)) => {
+                hub.shared.arm();
+                self.note = Some((LearnNote::NeedsCc, now + LEARN_NOTICE_SECONDS));
+            }
+            None => {}
+        }
+    }
+
+    fn refresh(&mut self, hub: &LearnHub, now: f64) {
+        if self.note.is_some_and(|(_, until)| now >= until) {
+            self.note = None;
+        }
+        self.mapped = hub
+            .config()
+            .map
+            .iter()
+            .map(|m| (key_of_target(m.target), describe_source(m.source)))
+            .collect();
+    }
+
+    /// Whether a learn is waiting for a message.
+    pub fn armed(&self) -> Option<&'static str> {
+        self.armed_key
+    }
+
+    pub fn note(&self) -> Option<LearnNote> {
+        self.note.map(|(note, _)| note)
+    }
+
+    /// The panel's view; `mapped` is [`EditorLearn::mapped_refs`] kept alive by the caller.
+    pub fn view<'a>(&'a self, mapped: &'a [(&'a str, &'a str)]) -> LearnView<'a> {
+        LearnView {
+            armed: self.armed_key,
+            mapped,
+            midi_in_lit: false,
+            notice: self.note().map(|n| match n {
+                LearnNote::NeedsCc => LearnNotice::NeedsCc,
+                LearnNote::Moved(from) => LearnNotice::Moved { from },
+            }),
+        }
+    }
+
+    /// The mappings as the panel takes them.
+    pub fn mapped_refs(&self) -> Vec<(&str, &str)> {
+        self.mapped
+            .iter()
+            .map(|(key, text)| (*key, text.as_str()))
+            .collect()
+    }
+}
+
+/// The control that held `source` before the new mapping took it over.
+fn moved_from(displaced: &[Mapping], source: Source, target: Target) -> Option<&'static str> {
+    displaced
+        .iter()
+        .find(|m| m.source == source && m.target != target)
+        .map(|m| key_of_target(m.target))
+}
+
 /// What the editor shares with the plugin.
 pub struct EditorLink {
     pub params: Arc<ImproParams>,
@@ -275,12 +478,31 @@ pub struct EditorLink {
 }
 
 impl EditorLink {
+    fn bridges(&self) -> Bridges {
+        self.monitor.lock().map(|m| m.bridges()).unwrap_or_default()
+    }
+
     fn feedback(&self) -> Feedback {
         self.monitor
             .lock()
             .map(|m| m.feedback())
             .unwrap_or_default()
     }
+}
+
+/// The bridge the display shows, from what the core reports; `bridges` is read only when
+/// something of a bridge happens, so most frames take no lock.
+fn bridge_of(fb: &Feedback, bridges: impl FnOnce() -> Bridges) -> Option<BridgeView> {
+    if !fb.status.playing || (fb.bridge.is_none() && !fb.landing && !fb.replacement_queued) {
+        return None;
+    }
+    let bridges = bridges();
+    bridge_view_of(
+        fb.bridge.map(|b| (b.index, b.len)),
+        fb.landing,
+        bridges.playing.as_ref(),
+        bridges.queued.as_ref(),
+    )
 }
 
 /// The egui app of the editor window.
@@ -297,6 +519,7 @@ pub struct EditorApp {
     /// Last time the mirror's progression changed.
     changed_at: f64,
     route_message: Option<Notice>,
+    learn: EditorLearn,
     /// Size saved with the project, to restore on the first frame after opening.
     restore_size: Option<(f32, f32)>,
     /// The first frame after opening has run (window sizes reported before it are the default).
@@ -317,6 +540,7 @@ impl EditorApp {
             preview: Labels::default(),
             changed_at: f64::NEG_INFINITY,
             route_message: None,
+            learn: EditorLearn::default(),
             restore_size: None,
             shown: false,
         }
@@ -383,6 +607,7 @@ impl EditorApp {
             }
             _ => {}
         }
+        self.learn.on_action(action, self.link.params.learn(), now);
         if let Some(command) = command_of(action) {
             self.run(command, now);
         }
@@ -425,6 +650,7 @@ impl NiceEguiApp for EditorApp {
             }
         }
 
+        self.learn.poll(self.link.params.learn(), now);
         let fb = self.link.feedback();
         self.refresh_mirror(&fb, now);
         self.follow_active(&fb, now);
@@ -443,7 +669,10 @@ impl NiceEguiApp for EditorApp {
             playing,
             current: (playing && fb.chord_index < labels.len()).then_some(fb.chord_index),
             status: i18n::engine_status(i18n::lang(), playing, fb.bar + 1, bpm),
+            manual: self.mirror.setup.params.manual,
+            queued_chord: fb.queued_chord.filter(|_| playing),
             parts: PartsView::default(),
+            bridge: bridge_of(&fb, || self.link.bridges()),
         };
         let mut model = Playing::default();
         if let Some(active) = &self.active {
@@ -459,6 +688,7 @@ impl NiceEguiApp for EditorApp {
             Ok(_) if fb.status.time_signature_warning => Some(Notice::TimeSignature),
             Ok(_) => self.route_message.clone(),
         };
+        let mapped = self.learn.mapped_refs();
         let panel_view = PanelView {
             view: &view,
             active: self.active.as_ref(),
@@ -469,6 +699,7 @@ impl NiceEguiApp for EditorApp {
             queued: fb.replacement_queued,
             message: message.as_ref(),
             online: true,
+            learn: self.learn.view(&mapped),
         };
         let host = PanelHost {
             show_transport_buttons: false,
@@ -483,6 +714,9 @@ impl NiceEguiApp for EditorApp {
             &mut self.mirror.accept,
         );
 
+        if actions.contains(&UiAction::ToggleManual) {
+            self.mirror.setup.params.toggle_manual();
+        }
         let changes: Vec<(usize, f64)> = changed_indices(&before, &self.mirror).collect();
         if !changes.is_empty() {
             self.changed_at = now;
@@ -523,6 +757,7 @@ impl NiceEguiApp for EditorApp {
     }
 
     fn editor_closed(&mut self) {
+        self.learn.close(self.link.params.learn());
         if let Some(gui) = self.gui.take() {
             let mut host = HostEdits {
                 gui: &gui,
@@ -607,6 +842,16 @@ mod tests {
             Some(EditorCommand::Pulse(TRIGGER_RANDOMIZE_SEED))
         );
         assert_eq!(
+            command_of(UiAction::NextChord),
+            Some(EditorCommand::Pulse(902))
+        );
+        assert_eq!(
+            command_of(UiAction::JumpTo(2)),
+            Some(EditorCommand::Pulse(905))
+        );
+        assert_eq!(command_of(UiAction::JumpTo(8)), None);
+        assert_eq!(command_of(UiAction::ToggleManual), None);
+        assert_eq!(
             command_of(UiAction::SetLang(Lang::Pl)),
             Some(EditorCommand::SetLang(Lang::Pl))
         );
@@ -639,6 +884,61 @@ mod tests {
         edits.send(&[], false, 0.4, &mut host);
         assert!(!edits.busy());
         assert_eq!(host.0, ["begin key", "set key 0", "set key 1", "end key"]);
+    }
+
+    #[test]
+    fn the_editor_view_shows_the_waiting_playing_and_landing_bridge() {
+        use impro_model::logic::KeyChange;
+        use impro_model::logic_parts::build_replace;
+        let from = Setup::default();
+        let mut now = from.clone();
+        now.params.root = 7;
+        now.params.key_change = KeyChange::Bridge;
+        let info = build_replace(&from, &now).unwrap().bridge.unwrap();
+        let both = Bridges {
+            playing: Some(info.clone()),
+            queued: Some(info.clone()),
+        };
+        let playing = |fb: Feedback| Feedback {
+            status: impro_plugin::Status {
+                playing: true,
+                ..Default::default()
+            },
+            ..fb
+        };
+        let idle = playing(Feedback::default());
+        assert_eq!(bridge_of(&idle, || panic!("no lock when idle")), None);
+        let stopped = Feedback {
+            replacement_queued: true,
+            ..Feedback::default()
+        };
+        assert_eq!(bridge_of(&stopped, || both.clone()), None);
+
+        let waiting = playing(Feedback {
+            replacement_queued: true,
+            ..Feedback::default()
+        });
+        let v = bridge_of(&waiting, || both.clone()).unwrap();
+        assert!(!v.playing && !v.landing);
+        assert!(v.status.ends_with("→ G"), "{}", v.status);
+
+        let sounding = playing(Feedback {
+            bridge: Some(impro_plugin::BridgeState { index: 1, len: 2 }),
+            ..Feedback::default()
+        });
+        let v = bridge_of(&sounding, || both.clone()).unwrap();
+        assert!(v.playing && !v.landing);
+        assert!(v.status.ends_with("C→G 2/2"), "{}", v.status);
+        assert_eq!(v.chord.as_ref(), Some(&info.labels[1]));
+
+        let landing = playing(Feedback {
+            landing: true,
+            ..Feedback::default()
+        });
+        let v = bridge_of(&landing, || both.clone()).unwrap();
+        assert!(v.playing && v.landing);
+        assert_eq!(v.chord, None);
+        assert_eq!(v.landing_label, info.landing_label);
     }
 
     #[test]
@@ -688,5 +988,193 @@ mod tests {
         let mut state = PluginState::default();
         edits.overlay(&mut state, |_| 0.0, 1.0 + ECHO_TIMEOUT_SECONDS);
         assert_eq!(PARAMS[key].get(&state), 0.0, "timed out");
+    }
+
+    mod learn {
+        use super::*;
+        use impro_plugin::learn::CcMemory;
+        use impro_plugin::ParamKind;
+
+        fn first(pred: impl Fn(&ParamKind) -> bool) -> &'static impro_plugin::ParamSpec {
+            PARAMS
+                .iter()
+                .find(|p| p.key != "tempo_fallback" && pred(&p.kind))
+                .unwrap()
+        }
+
+        fn msg(kind: SourceKind, number: u8, value: u8) -> MidiMsg {
+            MidiMsg {
+                kind,
+                number,
+                channel: 0,
+                value,
+            }
+        }
+
+        fn send(params: &ImproParams, m: MidiMsg) {
+            params.apply_midi(&mut CcMemory::new(), &m);
+        }
+
+        #[test]
+        fn arming_a_parameter_arms_the_audio_capture_and_cancel_releases_it() {
+            let params = ImproParams::default();
+            let hub = params.learn();
+            let mut learn = EditorLearn::default();
+            let float = first(|k| matches!(k, ParamKind::Int { .. })).key;
+            learn.on_action(UiAction::LearnArm(float), hub, 0.0);
+            assert!(hub.shared.is_armed());
+            assert_eq!(learn.armed(), Some(float));
+            learn.on_action(UiAction::LearnCancel, hub, 0.1);
+            assert!(!hub.shared.is_armed());
+            assert_eq!(learn.armed(), None);
+        }
+
+        #[test]
+        fn a_captured_cc_becomes_a_mapping_the_table_follows() {
+            let params = ImproParams::default();
+            let hub = params.learn();
+            let mut learn = EditorLearn::default();
+            let spec = first(|k| matches!(k, ParamKind::Int { .. }));
+            let index = PARAMS.iter().position(|p| p.key == spec.key).unwrap();
+            learn.on_action(UiAction::LearnArm(spec.key), hub, 0.0);
+            send(&params, msg(SourceKind::Cc, 20, 100));
+            learn.poll(hub, 0.1);
+
+            assert_eq!(learn.armed(), None);
+            assert!(!hub.shared.is_armed());
+            assert_eq!(learn.note(), None);
+            let target = Target::param(spec.key).unwrap();
+            let source = hub.config().map.source_of(target).unwrap();
+            assert_eq!(describe_source(source), "CC 20 · ch 1");
+            assert_eq!(learn.mapped_refs(), [(spec.key, "CC 20 · ch 1")]);
+
+            let (lo, hi) = spec.range();
+            send(&params, msg(SourceKind::Cc, 20, 127));
+            assert!((params.value(index) - hi).abs() < 1e-3);
+            send(&params, msg(SourceKind::Cc, 20, 0));
+            assert!((params.value(index) - lo).abs() < 1e-3);
+        }
+
+        #[test]
+        fn a_note_on_for_a_float_keeps_learn_armed_with_a_notice_that_expires() {
+            let params = ImproParams::default();
+            let hub = params.learn();
+            let mut learn = EditorLearn::default();
+            let float = first(|k| matches!(k, ParamKind::Int { .. })).key;
+            learn.on_action(UiAction::LearnArm(float), hub, 0.0);
+            send(&params, msg(SourceKind::Note, 36, 100));
+            learn.poll(hub, 1.0);
+
+            assert_eq!(learn.note(), Some(LearnNote::NeedsCc));
+            assert_eq!(learn.armed(), Some(float));
+            assert!(hub.shared.is_armed(), "armed again for the next message");
+            assert!(hub.config().map.is_empty());
+
+            learn.poll(hub, 1.0 + LEARN_NOTICE_SECONDS - 0.1);
+            assert_eq!(learn.note(), Some(LearnNote::NeedsCc));
+            learn.poll(hub, 1.0 + LEARN_NOTICE_SECONDS);
+            assert_eq!(learn.note(), None);
+
+            send(&params, msg(SourceKind::Cc, 7, 64));
+            learn.poll(hub, 4.0);
+            assert_eq!(hub.config().map.len(), 1);
+        }
+
+        #[test]
+        fn a_note_on_maps_a_bool() {
+            let params = ImproParams::default();
+            let hub = params.learn();
+            let mut learn = EditorLearn::default();
+            let spec = first(|k| matches!(k, ParamKind::Bool));
+            let index = PARAMS.iter().position(|p| p.key == spec.key).unwrap();
+            learn.on_action(UiAction::LearnArm(spec.key), hub, 0.0);
+            send(&params, msg(SourceKind::Note, 40, 100));
+            learn.poll(hub, 0.1);
+            assert_eq!(learn.mapped_refs(), [(spec.key, "Note 40 · ch 1")]);
+            let before = params.value(index);
+            send(&params, msg(SourceKind::Note, 40, 100));
+            assert_ne!(params.value(index), before);
+        }
+
+        #[test]
+        fn clear_removes_the_mapping_from_the_table() {
+            let params = ImproParams::default();
+            let hub = params.learn();
+            let mut learn = EditorLearn::default();
+            let spec = first(|k| matches!(k, ParamKind::Int { .. }));
+            let index = PARAMS.iter().position(|p| p.key == spec.key).unwrap();
+            learn.on_action(UiAction::LearnArm(spec.key), hub, 0.0);
+            send(&params, msg(SourceKind::Cc, 20, 0));
+            learn.poll(hub, 0.1);
+            assert_eq!(learn.mapped_refs().len(), 1);
+
+            learn.on_action(UiAction::LearnClear(spec.key), hub, 0.2);
+            assert!(learn.mapped_refs().is_empty());
+            assert!(hub.config().map.is_empty());
+            let before = params.value(index);
+            send(&params, msg(SourceKind::Cc, 20, 127));
+            assert_eq!(params.value(index), before, "the table no longer maps it");
+        }
+
+        #[test]
+        fn the_tempo_knob_maps_to_the_fallback_parameter() {
+            assert_eq!(target_of_key("app.bpm"), Target::param("tempo_fallback"));
+            let params = ImproParams::default();
+            let hub = params.learn();
+            let mut learn = EditorLearn::default();
+            learn.on_action(UiAction::LearnArm("app.bpm"), hub, 0.0);
+            assert_eq!(learn.armed(), Some("app.bpm"));
+            send(&params, msg(SourceKind::Cc, 21, 0));
+            learn.poll(hub, 0.1);
+            assert_eq!(learn.mapped_refs(), [("app.bpm", "CC 21 · ch 1")]);
+            let index = PARAMS
+                .iter()
+                .position(|p| p.key == "tempo_fallback")
+                .unwrap();
+            send(&params, msg(SourceKind::Cc, 21, 127));
+            assert!((params.value(index) - PARAMS[index].range().1).abs() < 1e-3);
+        }
+
+        #[test]
+        fn actions_are_app_only_and_unknown_keys_are_ignored() {
+            let params = ImproParams::default();
+            let hub = params.learn();
+            let mut learn = EditorLearn::default();
+            for key in ["action.start_stop", "action.panic", "no.such.key"] {
+                learn.on_action(UiAction::LearnArm(key), hub, 0.0);
+                assert!(!hub.shared.is_armed(), "{key}");
+                assert_eq!(learn.armed(), None, "{key}");
+            }
+        }
+
+        #[test]
+        fn taking_over_a_source_reports_where_it_was() {
+            let params = ImproParams::default();
+            let hub = params.learn();
+            let mut learn = EditorLearn::default();
+            let mut floats = PARAMS
+                .iter()
+                .filter(|p| !matches!(p.kind, ParamKind::Trigger | ParamKind::Bool));
+            let (a, b) = (floats.next().unwrap().key, floats.next().unwrap().key);
+            learn.on_action(UiAction::LearnArm(a), hub, 0.0);
+            send(&params, msg(SourceKind::Cc, 20, 0));
+            learn.poll(hub, 0.1);
+            learn.on_action(UiAction::LearnArm(b), hub, 1.0);
+            send(&params, msg(SourceKind::Cc, 20, 0));
+            learn.poll(hub, 1.1);
+            assert_eq!(learn.note(), Some(LearnNote::Moved(a)));
+            assert_eq!(learn.mapped_refs(), [(b, "CC 20 · ch 1")]);
+        }
+
+        #[test]
+        fn closing_the_editor_leaves_nothing_armed() {
+            let params = ImproParams::default();
+            let hub = params.learn();
+            let mut learn = EditorLearn::default();
+            learn.on_action(UiAction::LearnArm(PARAMS[0].key), hub, 0.0);
+            learn.close(hub);
+            assert!(!hub.shared.is_armed());
+            assert_eq!(learn.armed(), None);
+        }
     }
 }

@@ -1,5 +1,6 @@
 //! Custom-painted controls of the panel: LEDs with glow, key caps, encoders, the amber screen.
 
+use std::cell::RefCell;
 use std::f32::consts::TAU;
 
 use egui::{
@@ -7,10 +8,12 @@ use egui::{
     StrokeKind, Ui,
 };
 
+use crate::front::{LearnView, UiAction};
 use crate::panel::{blink, knob_angle, DisplayText, Fit, KnobSpot, StepAccumulator, R};
 use crate::panel_parts::shrink_to_fit;
 use crate::theme::{mix, Palette};
 use impro_model::i18n::{Lang, Msg};
+use impro_model::pending::BLINK_PERIOD;
 
 /// Distance between the MIDI indicator text and the language switch, in panel units.
 const SWITCH_GAP: f32 = 58.0;
@@ -35,6 +38,11 @@ pub struct Gfx<'a> {
     pub fit: Fit,
     pub pal: Palette,
     pub time: f64,
+    pub learn: LearnView<'a>,
+    /// MIDI learn menu picks of this frame, in the order made.
+    pub learn_acts: RefCell<Vec<UiAction>>,
+    /// Target keys of the controls drawn this frame, one entry per control.
+    pub learn_keys: RefCell<Vec<&'static str>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +72,17 @@ pub enum Ring {
 pub struct KnobOut {
     pub steps: i32,
     pub reset: bool,
+}
+
+/// Largest font size (panel units) at which `text` fits a pad of width `w` (0.58 em per glyph).
+fn pad_fit_size(w: f32, text: &str) -> f32 {
+    (w - 8.0) / (text.chars().count().max(1) as f32 * 0.58)
+}
+
+/// Pad numeral font size: 9.5 (compact) or 11.5, shrunk to fit long labels, never below 7.5.
+fn numeral_size(w: f32, numeral: &str, compact: bool) -> f32 {
+    let wanted: f32 = if compact { 9.5 } else { 11.5 };
+    wanted.min(pad_fit_size(w, numeral)).max(7.5)
 }
 
 impl Gfx<'_> {
@@ -160,7 +179,7 @@ impl Gfx<'_> {
         );
     }
 
-    pub fn header(&self, header: R, midi_ok: bool) {
+    pub fn header(&self, header: R, midi_ok: bool, midi_in_lit: bool) {
         let p = self.painter;
         let y = header.cy() + 2.0;
         self.engraved(
@@ -170,7 +189,7 @@ impl Gfx<'_> {
             self.prop(15.0),
             self.pal.label,
         );
-        let c = self.pos(header.right() - 44.0, y);
+        let c = self.pos(header.right() - 44.0, y - 6.0);
         let color = if midi_ok {
             self.pal.green
         } else {
@@ -181,6 +200,15 @@ impl Gfx<'_> {
             c - egui::vec2(self.s(11.0), 0.0),
             Align2::RIGHT_CENTER,
             if midi_ok { "MIDI OUT" } else { Msg::NoMidi.t() },
+            self.prop(9.5),
+            self.pal.label_dim,
+        );
+        let c_in = self.pos(header.right() - 44.0, y + 8.0);
+        self.led(c_in, 3.6, self.pal.amber, f32::from(u8::from(midi_in_lit)));
+        self.engraved(
+            c_in - egui::vec2(self.s(11.0), 0.0),
+            Align2::RIGHT_CENTER,
+            Msg::MidiIn.t(),
             self.prop(9.5),
             self.pal.label_dim,
         );
@@ -347,7 +375,7 @@ impl Gfx<'_> {
     }
 
     /// "HARMONIA" over the harmony section and the hairline above the part plates.
-    pub fn section_marks(&self, caption: (f32, f32), divider_y: f32) {
+    pub fn section_marks(&self, caption: (f32, f32), dividers: &[f32]) {
         self.engraved(
             self.pos(caption.0, caption.1 + 2.0),
             Align2::CENTER_CENTER,
@@ -359,13 +387,15 @@ impl Gfx<'_> {
             self.s(1.0),
             mix(self.pal.chassis, self.pal.chassis_edge, 0.6),
         );
-        self.painter.line_segment(
-            [
-                self.pos(30.0, divider_y),
-                self.pos(super::panel::BASE_W - 30.0, divider_y),
-            ],
-            line,
-        );
+        for &divider_y in dividers {
+            self.painter.line_segment(
+                [
+                    self.pos(30.0, divider_y),
+                    self.pos(super::panel::BASE_W - 30.0, divider_y),
+                ],
+                line,
+            );
+        }
     }
 
     /// Name above and value chip below a knob of a part plate.
@@ -573,14 +603,36 @@ impl Gfx<'_> {
         }
     }
 
-    /// Progression pad: roman numeral over chord name, lit while the chord sounds.
-    pub fn pad(&self, r: R, numeral: &str, name: &str, active: bool) {
+    /// Progression pad: roman numeral over chord name, lit while the chord sounds and blinking
+    /// while a jump to it waits. `clickable` (manual mode) makes a click count; `key` is the
+    /// MIDI learn target of the pad. `dim` (a bridge plays) greys the unlit pad's text.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pad(
+        &self,
+        ui: &mut Ui,
+        id: Id,
+        r: R,
+        label: (&str, &str),
+        state: (bool, bool),
+        (clickable, dim): (bool, bool),
+        (tip, key): (&str, Option<&'static str>),
+    ) -> bool {
+        let (numeral, name) = label;
+        let (current, waiting) = state;
         let rect = self.rect(r);
+        let resp = ui.interact(rect, id, Sense::click());
+        let blink_on = waiting && blink(self.time, BLINK_PERIOD);
+        if waiting {
+            self.painter
+                .ctx()
+                .request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        let active = current || blink_on;
         let level = if active { 1.0 } else { 0.0 };
         let body = self.cap(
             rect,
             self.s(7.0),
-            false,
+            clickable && resp.is_pointer_button_down_on(),
             Some((self.pal.amber, level)),
             true,
         );
@@ -588,10 +640,11 @@ impl Gfx<'_> {
         self.led(led_c, 3.2, self.pal.amber, level);
         let compact = r.w < 52.0;
         let wanted: f32 = if compact { 13.0 } else { 19.0 };
-        let fit_size = (r.w - 8.0) / (name.chars().count().max(1) as f32 * 0.58);
-        let name_size = wanted.min(fit_size);
+        let name_size = wanted.min(pad_fit_size(r.w, name));
         let c = if active {
             self.pal.amber
+        } else if dim {
+            self.pal.cap_text_dim
         } else {
             self.pal.cap_text
         };
@@ -606,13 +659,26 @@ impl Gfx<'_> {
             Pos2::new(body.center().x, body.top() + body.height() * 0.8),
             Align2::CENTER_CENTER,
             numeral,
-            self.prop(if compact { 9.5 } else { 11.5 }),
+            self.prop(numeral_size(r.w, numeral, compact)),
             if active {
                 mix(self.pal.amber, Color32::WHITE, 0.3)
             } else {
                 self.pal.cap_text_dim
             },
         );
+        if let Some(key) = key {
+            self.note_key(key);
+            self.learn_menu(&resp, key);
+            self.learn_mark_rect(rect, self.s(7.0), key);
+        }
+        if clickable {
+            resp.on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(self.learn_tip(key, tip))
+                .clicked()
+        } else {
+            self.learn_hover(resp, key);
+            false
+        }
     }
 
     /// Endless/ranged encoder. Drag vertically, use the wheel, double-click to reset.
@@ -625,6 +691,187 @@ impl Gfx<'_> {
         px_per_step: f32,
         tip: &str,
     ) -> KnobOut {
+        self.knob_resp(ui, id, spot, ring, px_per_step, tip).0
+    }
+
+    /// [`Gfx::knob`] of a control that MIDI learn can map to `key`: context menu, armed ring
+    /// and the mapping mark.
+    #[allow(clippy::too_many_arguments)]
+    pub fn knob_k(
+        &self,
+        ui: &mut Ui,
+        id: Id,
+        spot: KnobSpot,
+        ring: &Ring,
+        px_per_step: f32,
+        tip: &str,
+        key: Option<&'static str>,
+    ) -> KnobOut {
+        let Some(key) = key else {
+            return self.knob(ui, id, spot, ring, px_per_step, tip);
+        };
+        self.note_key(key);
+        let tip = self.learn_tip(Some(key), tip);
+        let (out, resp) = self.knob_resp(ui, id, spot, ring, px_per_step, &tip);
+        self.learn_menu(&resp, key);
+        let r = self.s(spot.r);
+        self.learn_mark_circle(self.pos(spot.cx, spot.cy), r * 1.75, key);
+        out
+    }
+
+    /// [`Gfx::button`] of a control that MIDI learn can map to `key`. The menu also opens on a
+    /// disabled key (it just does not click).
+    pub fn button_k(
+        &self,
+        ui: &mut Ui,
+        id: Id,
+        r: R,
+        b: &Btn,
+        key: Option<&'static str>,
+    ) -> Response {
+        let resp = self.button(ui, id, r, b);
+        let Some(key) = key else { return resp };
+        self.note_key(key);
+        let rect = self.rect(r);
+        if b.enabled {
+            self.learn_menu(&resp, key);
+        } else {
+            let menu = ui.interact(rect, id.with("learn"), Sense::click());
+            self.learn_menu(&menu, key);
+        }
+        self.learn_mark_rect(rect, self.s(6.0), key);
+        resp
+    }
+
+    /// [`Gfx::step_key`] of a control that MIDI learn can map to `key`.
+    pub fn step_key_k(
+        &self,
+        ui: &mut Ui,
+        id: Id,
+        r: R,
+        label: &str,
+        enabled: bool,
+        key: Option<&'static str>,
+    ) -> Response {
+        let resp = self.step_key(ui, id, r, label, enabled);
+        if let Some(key) = key {
+            self.note_key(key);
+            self.learn_menu(&resp, key);
+            self.learn_mark_rect(self.rect(r), self.s(4.0), key);
+        }
+        resp
+    }
+
+    fn note_key(&self, key: &'static str) {
+        self.learn_keys.borrow_mut().push(key);
+    }
+
+    /// Description of the source mapped to `key`, if any.
+    fn learn_source(&self, key: &str) -> Option<&str> {
+        self.learn
+            .mapped
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, d)| *d)
+    }
+
+    /// Hover text of a control: its tip and, when mapped, the MIDI source.
+    pub fn learn_tip(&self, key: Option<&str>, tip: &str) -> String {
+        match key.and_then(|k| self.learn_source(k)) {
+            Some(src) if tip.is_empty() => format!("MIDI: {src}"),
+            Some(src) => format!("{tip}\nMIDI: {src}"),
+            None => tip.to_string(),
+        }
+    }
+
+    /// Hover text with the MIDI source of a mapped control that has no tip of its own.
+    pub fn learn_hover(&self, resp: Response, key: Option<&str>) -> Response {
+        match key.and_then(|k| self.learn_source(k)) {
+            Some(src) => resp.on_hover_text(format!("MIDI: {src}")),
+            None => resp,
+        }
+    }
+
+    /// The pulsing amber outline of the armed control and the LED of a mapped one.
+    fn learn_mark_circle(&self, c: Pos2, r: f32, key: &str) {
+        if self.learn.armed == Some(key) {
+            let a = self.learn_pulse();
+            let amber = self.pal.amber;
+            self.painter
+                .circle_stroke(c, r, Stroke::new(self.s(2.2), amber.gamma_multiply(a)));
+        }
+        if self.learn_source(key).is_some() {
+            self.led(c + egui::vec2(r * 0.8, -r * 0.8), 2.2, self.pal.amber, 1.0);
+        }
+    }
+
+    fn learn_mark_rect(&self, rect: Rect, cr: f32, key: &str) {
+        if self.learn.armed == Some(key) {
+            let a = self.learn_pulse();
+            let amber = self.pal.amber;
+            self.painter.rect_stroke(
+                rect.expand(self.s(2.0)),
+                cr,
+                Stroke::new(self.s(2.2), amber.gamma_multiply(a)),
+                StrokeKind::Outside,
+            );
+        }
+        if self.learn_source(key).is_some() {
+            self.led(
+                rect.right_top() + egui::vec2(-self.s(5.0), self.s(5.0)),
+                2.2,
+                self.pal.amber,
+                1.0,
+            );
+        }
+    }
+
+    /// Pulse 0.25..=1; asks for repaints only while something waits for a MIDI message.
+    fn learn_pulse(&self) -> f32 {
+        self.painter
+            .ctx()
+            .request_repaint_after(std::time::Duration::from_millis(33));
+        0.625 + 0.375 * (self.time as f32 * TAU * 1.2).sin()
+    }
+
+    /// The MIDI learn context menu of a control mapped to `key`; picks land in `learn_acts`.
+    fn learn_menu(&self, resp: &Response, key: &'static str) {
+        let armed = self.learn.armed == Some(key);
+        let mapped = self.learn_source(key).is_some();
+        resp.context_menu(|ui| {
+            let mut picked = None;
+            if ui.button(Msg::LearnArm.t()).clicked() {
+                picked = Some(if armed {
+                    UiAction::LearnCancel
+                } else {
+                    UiAction::LearnArm(key)
+                });
+            }
+            if ui
+                .add_enabled(mapped, egui::Button::new(Msg::LearnClear.t()))
+                .clicked()
+            {
+                picked = Some(UiAction::LearnClear(key));
+            }
+            if armed && ui.button(Msg::LearnCancel.t()).clicked() {
+                picked = Some(UiAction::LearnCancel);
+            }
+            if let Some(a) = picked {
+                self.learn_acts.borrow_mut().push(a);
+                ui.close();
+            }
+        });
+    }
+
+    fn knob_resp(
+        &self,
+        ui: &mut Ui,
+        id: Id,
+        spot: KnobSpot,
+        ring: &Ring,
+        px_per_step: f32,
+        tip: &str,
+    ) -> (KnobOut, Response) {
         let c = self.pos(spot.cx, spot.cy);
         let r = self.s(spot.r);
         let hit = Rect::from_center_size(c, egui::vec2(r * 3.0, r * 3.0));
@@ -653,9 +900,10 @@ impl Gfx<'_> {
         out.steps = steps;
         out.reset = resp.double_clicked();
         self.paint_knob(c, r, ring, active || resp.hovered());
-        resp.on_hover_cursor(CursorIcon::ResizeVertical)
+        let resp = resp
+            .on_hover_cursor(CursorIcon::ResizeVertical)
             .on_hover_text(tip);
-        out
+        (out, resp)
     }
 
     fn paint_knob(&self, c: Pos2, r: f32, ring: &Ring, bright: bool) {
@@ -937,5 +1185,40 @@ impl Gfx<'_> {
                 status_color,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod pad_size_tests {
+    use super::*;
+
+    #[test]
+    fn short_numeral_keeps_full_size() {
+        assert_eq!(numeral_size(48.5, "IV", true), 9.5);
+        assert_eq!(numeral_size(80.0, "IV", false), 11.5);
+    }
+
+    #[test]
+    fn longest_numeral_fits_compact_pad() {
+        let size = numeral_size(48.5, "iiø7/vi", true);
+        assert!(size >= 7.5);
+        let longest = "SubV7/ii";
+        let size = numeral_size(48.5, longest, true);
+        assert!(size >= 7.5);
+        assert!(longest.chars().count() as f32 * size * 0.58 <= 48.5 - 8.0 + 1e-3);
+    }
+
+    #[test]
+    fn ten_char_name_fits_pad() {
+        let size = pad_fit_size(48.5, "Ab7sus4/Eb");
+        assert!(10.0 * size * 0.58 <= 48.5 - 8.0 + 1e-3);
+    }
+
+    #[test]
+    fn longest_screen_chord_fits() {
+        let k = crate::panel::chord_font_factor("Ab7sus4/Eb", "SubV7/ii");
+        assert!(k > 0.4);
+        let need = 10.0 * 32.0 * 0.6 * k + 8.0 * 18.0 * 0.6 * k;
+        assert!(need <= crate::panel::CHORD_ROOM - 10.0 + 1e-3);
     }
 }

@@ -8,9 +8,9 @@
 //! velocity are *live*: they go out at once as `SetMute` / `SetRoute` / `SetVelocity`.
 
 use impro_core::{
-    generate_chords, to_steps, ArpConfig, ArpPattern, ArpRestart, BassConfig, BassNotes,
-    BassTrigger, ChordType, GenParams, Lead, PadConfig, Style, Voicing, MAX_NOTE, MAX_VOICES,
-    MIN_NOTE, OCTAVES, RATCHETS,
+    bridge, bridge_labels, generate_chords, progression_labels, ArpConfig, ArpPattern, ArpRestart,
+    BassConfig, BassNotes, BassTrigger, ChordBody, ChordSpec, ChordStep, ChordType, GenParams, Key,
+    Lead, PadConfig, Style, Voicing, MAX_NOTE, MAX_VOICES, MIN_NOTE, OCTAVES, RATCHETS,
 };
 use impro_engine::{
     validate_routes, Accent, Cmd, PartId, PartNotes, PartSpec, PartStatus, PartsState, Progression,
@@ -18,7 +18,7 @@ use impro_engine::{
 };
 
 use crate::i18n::Msg;
-use crate::logic::{bpm_command, chord_label, Params, Plan, ROOT_NAMES};
+use crate::logic::{bpm_command, chord_label, BridgeInfo, KeyChange, Params, Plan, ROOT_NAMES};
 
 /// Number of MIDI outputs of the application (`improwizator-pad:pad`, `improwizator-bass:bass`,
 /// `improwizator-arp:arp`).
@@ -74,7 +74,7 @@ pub const ARP_RATES: [Rate; 4] = [
 ];
 
 /// Indices (1-based, into the note pool) of the fixed pattern behind the key "1-3-2-4".
-pub const CUSTOM_PATTERN: [u8; 4] = [1, 3, 2, 4];
+pub const CUSTOM_PATTERN: [u8; 4] = impro_core::PATTERN_1324;
 
 /// Patterns offered for the Arp, in the order of the keys.
 pub fn arp_patterns() -> [ArpPattern; 6] {
@@ -405,6 +405,8 @@ pub struct ArpParams {
     /// Repeats within a step, 1..=4 (only where the step divides evenly).
     pub ratchet: u8,
     pub restart: ArpRestart,
+    /// Every chord change draws a new direction (UP, DOWN, UP-DN, 1-3-2-4) for the cycle.
+    pub rnd_dir: bool,
     pub velocity: u8,
     pub muted: bool,
     pub route: Route,
@@ -423,6 +425,7 @@ impl Default for ArpParams {
             accent: true,
             ratchet: 1,
             restart: ArpRestart::PerChord,
+            rnd_dir: false,
             velocity: 90,
             muted: false,
             route: ARP_ROUTE,
@@ -440,6 +443,7 @@ impl ArpParams {
             chord_type: None,
             restart: self.restart,
             ratchet: self.ratchet.clamp(*RATCHETS.start(), *RATCHETS.end()),
+            rnd_dir: self.rnd_dir,
         }
     }
 
@@ -530,6 +534,7 @@ pub struct PartLive {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Live {
+    pub manual: bool,
     pub pad: PartLive,
     pub bass: PartLive,
     pub arp: PartLive,
@@ -538,6 +543,7 @@ pub struct Live {
 impl Setup {
     pub fn live(&self) -> Live {
         Live {
+            manual: self.params.manual,
             pad: PartLive {
                 muted: self.pad.muted,
                 velocity: self.pad.velocity.clamp(1, 127),
@@ -611,7 +617,7 @@ impl Setup {
 }
 
 /// Do the two setups differ in something that needs a new plan in the engine (everything but the
-/// tempo, mute, route, velocity and the gate of Bass and Arp)?
+/// tempo, manual mode, mute, route, velocity and the gate of Bass and Arp)?
 pub fn needs_restart(played: &Setup, now: &Setup) -> bool {
     let (p, n) = (&played.params, &now.params);
     p.root != n.root
@@ -624,6 +630,7 @@ pub fn needs_restart(played: &Setup, now: &Setup) -> bool {
         || p.clamped_tension() != n.clamped_tension()
         || p.clamped_phrase_bars() != n.clamped_phrase_bars()
         || p.ending != n.ending
+        || p.clamped_deco() != n.clamped_deco()
         || !played.pad.same_sound(&now.pad)
         || !played.bass.same_sound(&now.bass)
         || !played.arp.same_sound(&now.arp)
@@ -633,6 +640,9 @@ pub fn needs_restart(played: &Setup, now: &Setup) -> bool {
 /// The route comes first, so a part that moves and is unmuted sounds on its new route.
 pub fn live_commands(old: &Live, new: &Live) -> Vec<Cmd> {
     let mut cmds = Vec::new();
+    if old.manual != new.manual {
+        cmds.push(Cmd::SetManual(new.manual));
+    }
     for (part, o, n) in [
         (PartId::Pad, old.pad, new.pad),
         (PartId::Bass, old.bass, new.bass),
@@ -672,8 +682,6 @@ pub enum PlanError {
     /// A part cannot be rendered for this key (its notes leave the MIDI range).
     Render(PartId),
     Route(RouteError),
-    /// The generator produced a chord outside the scale (not expected before stage G2).
-    Generate,
 }
 
 impl PlanError {
@@ -684,7 +692,6 @@ impl PlanError {
             PlanError::Render(PartId::Arp) => Msg::ErrArpRange,
             PlanError::Route(RouteError::Duplicate(_)) => Msg::ErrDuplicateRoute,
             PlanError::Route(_) => Msg::ErrBadRoute,
-            PlanError::Generate => Msg::ErrGenerate,
         }
         .t()
         .to_string()
@@ -698,46 +705,108 @@ pub fn build_plan(setup: &Setup) -> Result<Plan, PlanError> {
     validate_routes(&setup.routes(), PORT_COUNT).map_err(PlanError::Route)?;
     let params = &setup.params;
     let key = params.key();
-    let generated = generate_chords(
+    let mut steps = generate_chords(
         key,
         &GenParams {
             style: params.style,
             bars: params.clamped_bars(),
             complexity: params.clamped_complexity(),
             tension: params.clamped_tension(),
-            borrowed: 0,
+            deco: params.clamped_deco(),
             phrase_bars: params.clamped_phrase_bars(),
             ending: params.ending,
             chord_type: setup.pad.chord_type,
             seed: params.seed,
         },
     );
-    let mut steps = to_steps(&generated).ok_or(PlanError::Generate)?;
     if !setup.pad.follow {
-        for step in &mut steps {
-            step.chord_type = setup.pad.chord_type;
-        }
+        let ty = setup.pad.chord_type;
+        steps = steps.iter().map(|s| s.with_type(ty)).collect();
     }
-    let progression = Progression {
-        key,
-        steps: steps.clone(),
-    };
+    let labels = progression_labels(key, &steps);
+    let progression = Progression { key, steps };
     let parts = vec![setup.pad.spec(), setup.bass.spec(), setup.arp.spec()];
     for spec in &parts {
         spec.render(&progression)
             .ok_or(PlanError::Render(spec.id))?;
     }
     Ok(Plan {
-        labels: steps.iter().map(|s| chord_label(key, *s)).collect(),
+        labels,
         commands: vec![
             bpm_command(params),
+            Cmd::SetManual(params.manual),
             Cmd::StartParts {
                 parts,
                 progression,
                 chord_bars: params.chord_bars,
             },
         ],
+        bridge: None,
     })
+}
+
+/// The plan that replaces the playing `active` setup with `setup`: [`build_plan`], with a bridge
+/// ([`BridgeInfo`]) when the key (root or scale) changes in mode [`KeyChange::Bridge`]. The bridge
+/// is left out when its parts do not render; the progression itself is the one of a jump.
+pub fn build_replace(active: &Setup, setup: &Setup) -> Result<Plan, PlanError> {
+    let mut plan = build_plan(setup)?;
+    if setup.params.key_change == KeyChange::Bridge {
+        plan.bridge = bridge_info(active.params.key(), setup, &plan);
+    }
+    Ok(plan)
+}
+
+fn bridge_info(from: Key, setup: &Setup, plan: &Plan) -> Option<BridgeInfo> {
+    let to = setup.params.key();
+    let mut chords = bridge(from, to)?;
+    if !setup.pad.follow {
+        chords = chords.map(|c| c.with_type(setup.pad.chord_type));
+    }
+    let (parts, target) = plan.commands.iter().find_map(|c| match c {
+        Cmd::StartParts {
+            parts, progression, ..
+        } => Some((parts, progression)),
+        _ => None,
+    })?;
+    let parts: Vec<PartSpec> = parts.iter().map(|&p| bass_on_chord(p)).collect();
+    let progression = Progression {
+        key: to,
+        steps: chords.to_vec(),
+    };
+    for spec in &parts {
+        spec.render(&progression)?;
+    }
+    let first = *target.steps.first()?;
+    let ty = match first.body {
+        ChordBody::Scale { ty, .. } => ty,
+        ChordBody::Fixed { .. } => setup.pad.chord_type,
+    };
+    let landing = ChordSpec::scale(0, ty);
+    let landed = first.body == landing.body && first.bass.is_none();
+    Some(BridgeInfo {
+        from,
+        to,
+        labels: bridge_labels(to, &chords),
+        progression,
+        parts,
+        landing: (!landed).then_some(landing),
+        landing_label: chord_label(
+            to,
+            ChordStep {
+                degree: 0,
+                chord_type: ty,
+            },
+        ),
+    })
+}
+
+/// The part with its Bass (if it is one) anchored on the chord root: the bridge's bass plays the
+/// root of each bridge chord, also when the part follows the key root.
+fn bass_on_chord(mut spec: PartSpec) -> PartSpec {
+    if let PartNotes::Bass(cfg) = &mut spec.notes {
+        cfg.trigger = BassTrigger::Chord;
+    }
+    spec
 }
 
 /// Name of a MIDI note with C4 = 60 (`48` -> `C3`).
@@ -904,8 +973,9 @@ pub fn arp_line(live: Option<&PartLine>, arp: &ArpParams) -> String {
         None => line(
             PREFIX,
             &format!(
-                "{} {}{}{}",
+                "{}{} {}{}{}",
                 arp_pattern_label(arp.pattern),
+                if arp.rnd_dir { " RND" } else { "" },
                 arp.octaves,
                 Msg::OctShort.t(),
                 if arp.ratchet > 1 {
@@ -923,8 +993,8 @@ pub fn arp_line(live: Option<&PartLine>, arp: &ArpParams) -> String {
 mod tests {
     use super::*;
     use impro_core::{
-        generate_chords, generate_progression, render_bass, render_pad_progression, Ending, Key,
-        PitchClass, Scale, Style,
+        generate_chords, generate_progression, render_bass, render_pad_progression, ChordBody,
+        ChordKind, ChordSpec, Deco, Ending, Key, PitchClass, Scale, Style,
     };
     use impro_engine::{ApplyAt, ChordBars};
 
@@ -987,22 +1057,20 @@ mod tests {
         let key = Key::new(PitchClass::new(7), Scale::Dorian);
         assert_eq!(progression.key, key);
         assert_eq!(progression.steps.len(), 6);
-        assert!(progression
-            .steps
+        let chord_steps = progression.scale_steps().unwrap();
+        assert!(chord_steps
             .iter()
             .all(|st| st.chord_type == ChordType::Seventh));
         assert_eq!(chord_bars, ChordBars::Two);
         let ids: Vec<PartId> = parts.iter().map(|p| p.id).collect();
         assert_eq!(ids, [PartId::Pad, PartId::Bass, PartId::Arp]);
-        let rendered_pad =
-            render_pad_progression(key, &progression.steps, &s.pad.config()).unwrap();
+        let rendered_pad = render_pad_progression(key, &chord_steps, &s.pad.config()).unwrap();
         let pad_midi: Vec<Vec<u8>> = rendered_pad
             .iter()
             .map(|c| c.iter().map(|n| n.midi()).collect())
             .collect();
         assert_eq!(parts[0].render(&progression), Some(pad_midi));
-        let bass_midi: Vec<Vec<u8>> = progression
-            .steps
+        let bass_midi: Vec<Vec<u8>> = chord_steps
             .iter()
             .map(|st| {
                 render_bass(key, st.degree, st.chord_type, &s.bass.config())
@@ -1014,7 +1082,7 @@ mod tests {
         assert_eq!(parts[1].render(&progression), Some(bass_midi));
         let arp = parts[2].render(&progression).unwrap();
         assert_eq!(arp.len(), 6);
-        for (cycle, step) in arp.iter().zip(&progression.steps) {
+        for (cycle, step) in arp.iter().zip(&chord_steps) {
             let pcs = impro_core::chord_pitch_classes(key, step.degree, step.chord_type);
             assert!(!cycle.is_empty());
             assert!(cycle.iter().all(|&n| pcs.contains(&PitchClass::new(n))));
@@ -1480,10 +1548,8 @@ mod tests {
         let (mut s, key) = (setup(), Key::new(PitchClass::C, Scale::Major));
         for pattern in arp_patterns() {
             s.arp.pattern = pattern;
-            let progression = Progression {
-                key,
-                steps: generate_progression(key, 4, ChordType::Seventh, 1),
-            };
+            let progression =
+                Progression::diatonic(key, generate_progression(key, 4, ChordType::Seventh, 1));
             let cycles = s.arp.spec().render(&progression).unwrap();
             assert!(cycles.iter().all(|c| !c.is_empty()), "{pattern:?}");
         }
@@ -1491,10 +1557,8 @@ mod tests {
             rhythm: Rhythm::Hold,
             ..s.arp.spec()
         };
-        let progression = Progression {
-            key,
-            steps: generate_progression(key, 4, ChordType::Seventh, 1),
-        };
+        let progression =
+            Progression::diatonic(key, generate_progression(key, 4, ChordType::Seventh, 1));
         assert_eq!(hold.render(&progression), None);
     }
 
@@ -1513,6 +1577,8 @@ mod tests {
         a.ratchet = 3;
         a.pattern = ArpPattern::Random;
         assert_eq!(arp_line(None, &a), "ARP  RANDOM 2OKT x3  1/16");
+        a.rnd_dir = true;
+        assert_eq!(arp_line(None, &a), "ARP  RANDOM RND 2OKT x3  1/16");
         a.muted = true;
         assert_eq!(arp_line(None, &a), "ARP  MUTE");
         let live = arp_status(&[60, 64, 67, 64, 60, 67, 72], false);
@@ -1719,7 +1785,10 @@ mod tests {
     }
 
     fn start_steps(s: &Setup) -> Vec<impro_core::ChordStep> {
-        start_parts(&build_plan(s).unwrap()).1.steps
+        start_parts(&build_plan(s).unwrap())
+            .1
+            .scale_steps()
+            .unwrap()
     }
 
     #[test]
@@ -1764,7 +1833,7 @@ mod tests {
                                 bars,
                                 complexity: 3,
                                 tension: 5,
-                                borrowed: 0,
+                                deco: Deco::default(),
                                 phrase_bars: 4,
                                 ending: Ending::Loop,
                                 chord_type: ChordType::Seventh,
@@ -1913,5 +1982,91 @@ mod tests {
             assert!(differs, "{name}");
         }
         assert_eq!(steps, start_steps(&base), "deterministic");
+    }
+
+    fn deco_setup(scale: Scale, root: u8, seed: u64) -> Setup {
+        let mut s = setup();
+        s.params.scale = scale;
+        s.params.root = root;
+        s.params.seed = seed;
+        s.params.bars = 8;
+        s.params.deco = Deco {
+            secdom: true,
+            amount: 10,
+            ..Deco::default()
+        };
+        s
+    }
+
+    #[test]
+    fn labels_without_decoration_match_the_scale_chord_labels() {
+        for style in crate::logic::STYLES {
+            for scale in Scale::ALL {
+                for seed in 0..6 {
+                    let mut s = setup();
+                    s.params.style = style;
+                    s.params.scale = scale;
+                    s.params.seed = seed;
+                    let plan = build_plan(&s).unwrap();
+                    let key = s.params.key();
+                    let steps = start_steps(&s);
+                    let expected: Vec<_> = steps
+                        .iter()
+                        .map(|st| crate::logic::chord_label(key, *st))
+                        .collect();
+                    assert_eq!(plan.labels, expected, "{style:?} {scale:?} {seed}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn secondary_dominants_build_for_every_scale_and_key() {
+        let mut seen = false;
+        for scale in Scale::ALL {
+            for root in 0..12 {
+                for seed in 0..20 {
+                    let s = deco_setup(scale, root, seed);
+                    let plan =
+                        build_plan(&s).unwrap_or_else(|e| panic!("{scale:?} {root} {seed}: {e:?}"));
+                    assert_eq!(plan.labels.len(), 8);
+                    seen |= plan.labels.iter().any(|l| l.numeral.contains("V7/"));
+                }
+            }
+        }
+        assert!(seen, "no V7/ label in the sample");
+    }
+
+    #[test]
+    fn follow_off_turns_fixed_chords_into_the_pad_type() {
+        let a7 = ChordSpec::fixed(9, ChordKind::Dom7).with_type(ChordType::Triad);
+        assert_eq!(a7, ChordSpec::fixed(9, ChordKind::Maj));
+        let mut fixed_dom7 = false;
+        for seed in 0..40 {
+            let mut s = deco_setup(Scale::Major, 0, seed);
+            fixed_dom7 |= build_plan(&s)
+                .map(|p| {
+                    start_parts(&p).1.steps.iter().any(|st| {
+                        matches!(
+                            st.body,
+                            ChordBody::Fixed {
+                                kind: ChordKind::Dom7,
+                                ..
+                            }
+                        )
+                    })
+                })
+                .unwrap();
+            s.pad.follow = false;
+            s.pad.chord_type = ChordType::Triad;
+            let plan = build_plan(&s).unwrap();
+            for st in &start_parts(&plan).1.steps {
+                if let ChordBody::Fixed { kind, .. } = st.body {
+                    assert_eq!(kind, kind.with_type(ChordType::Triad), "{seed}");
+                    assert_ne!(kind, ChordKind::Dom7);
+                }
+            }
+        }
+        assert!(fixed_dom7, "no Dom7 chord to convert in the sample");
     }
 }

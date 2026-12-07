@@ -7,8 +7,9 @@
 //! (time, NOTE OFF before NOTE ON, part). A [`Rhythm::Hold`] part has no per-bar events: at each
 //! bar start it releases only the notes that disappear and starts only the new ones.
 //! An Arp part renders a cycle per chord and plays `arp_bar_events` with the step phase
-//! `first_step` taken from the bar number alone (no state): `(bar - chord start) * steps_per_bar`
-//! for [`ArpRestart::PerChord`], `(bar - sequence_start) * steps_per_bar` for
+//! `first_step` taken from the bar number: `(bar - chord start) * steps_per_bar` for
+//! [`ArpRestart::PerChord`] (the chord starts at its slot in auto mode, at `chord_start` and every
+//! `chord_bars` after it while held in manual mode), `(bar - free_start) * steps_per_bar` for
 //! [`ArpRestart::Free`].
 //! A BPM change applies from the next bar start (the length of a bar is fixed when it starts).
 //!
@@ -23,7 +24,32 @@
 //! leaves the clock alone. Which ports get a pulse is decided when it is emitted, so disabling
 //! the clock in the middle of a bar silences the rest of the bar.
 //!
-//! The chord of bar `n` is `steps[((n - sequence_start) / chord_bars) % len]`. [`Cmd::Start`] and
+//! The chord of bar `n` is `steps[((n - sequence_start) / chord_bars) % len]` in auto mode. In manual
+//! mode the progression is not a function of the bar number: the engine keeps a cursor
+//! (`manual`, `held`, `chord_start`, `queued`) and `index_at(bar)` is the single source of the chord
+//! index (`held` when manual). A queued jump (`QueueChord`/`NextChord`) is taken only at a bar start,
+//! after any plan replacement; the old chord's notes end through the usual gate/release paths.
+//! Only a jump taken begins a new chord (a new random arp direction); the held chord just loops.
+//! A replacement in manual mode keeps the held chord when the new progression has it (otherwise
+//! chord 0) and drops a queued jump past its end; [`ApplyAt::NextSequence`] is taken in with the
+//! next jump. Leaving the manual mode moves `sequence_start` so that the held chord plays out its
+//! block and the progression goes on from the chord after it.
+//! A plan may carry an intro: a 2-chord bridge (`Plan::intro`, `Plan::with_intro`) that
+//! the engine plays first, keeping the target plan in `follow` until `intro_end`, when it installs it
+//! (`sequence_start = free_start = bar`; in manual mode `held = 0`). A replacement with an intro is
+//! taken in at the next bar, or in [`ApplyAt::NextSequence`] so that the bridge takes the last
+//! 2 bars of the sequence (in manual mode at the next bar). During the intro the manual cursor is
+//! suspended (a queued jump is dropped) and `QueueChord`/`NextChord` are ignored; every bar of the
+//! bridge begins a new chord. A mode change (`SetManual`) takes effect when the bridge ends. A new
+//! replacement waits for `intro_end` (a chain): then `follow` is retired and the replacement's own
+//! bridge plays, or the replacement is installed in place of `follow`.
+//! `Immediate`, `Start`, `Stop` and `StartPlan` drop the intro. The first pass of slot 0 after the
+//! bridge plays the landing chord I of the new key (`RtPart::landing`, read through
+//! `RtPart::chord`/`cycle`); it ends after the block of slot 0 (auto) or at the first jump (manual).
+//! The bridge's bass is rendered by the model with `BassTrigger::Chord` (the root of the bridge
+//! chord); the engine just plays the plan it gets. All transitions are `take`/`swap_in`/`retire`,
+//! with no allocation.
+//! [`Cmd::Start`] and
 //! [`Cmd::Replace`] (a lone Pad part on the engine's [`Route`], one chord per bar) stay as the
 //! backward-compatible entry points; [`Cmd::StartParts`] and [`Cmd::ReplaceParts`] carry a
 //! `Vec<PartSpec>` that is compiled and applied atomically, in the same bar, for all parts.
@@ -45,7 +71,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::time::Duration;
 
-use impro_core::{ArpRestart, Note};
+use impro_core::{next_direction, ArpPattern, ArpRestart, Note, RND_DIRECTIONS};
 
 use crate::arp_grid::{arp_bar_events_into, arp_event_count, part_ticks};
 use crate::grid::{bar_event_count, bar_events_into, tick_time, GridEvent, GridKind, Rhythm};
@@ -149,6 +175,20 @@ pub enum Cmd {
     /// target, sends Stop to the ports concerned at once. Enabling, or adding a target, while
     /// playing sends Start to them at the next bar start and pulses from there. Off by default.
     SetSync(SyncConfig),
+    /// Manual chord change on or off; immediate, outside the acceptance modes, and valid while
+    /// stopped (the setting is kept for the next Start). Turning it on while playing holds the
+    /// chord that sounds now, so nothing plays differently. In manual mode the held chord loops
+    /// until [`Cmd::QueueChord`] / [`Cmd::NextChord`] move to another one; every start begins
+    /// with chord 0. Turning it off drops a queued jump.
+    SetManual(bool),
+    /// In manual mode, jump to chord `index` of the progression at the start of the next bar
+    /// (also with `chord_bars` 2 or 4). A queue of one: the last request before the bar wins.
+    /// Ignored in automatic mode, when stopped and for `index` past the progression.
+    QueueChord(u8),
+    /// In manual mode, queue the chord after the queued one (or after the held one when none is
+    /// queued), wrapping from the last chord to 0; several in one bar move the target further.
+    /// Ignored like [`Cmd::QueueChord`].
+    NextChord,
     /// Silence and end the realtime thread.
     Shutdown,
 }
@@ -186,6 +226,25 @@ pub struct State {
     pub bpm: f64,
     /// A `Replace { when: NextBar | NextSequence }` is queued and waits for its bar start.
     pub pending_replace: bool,
+    /// Manual chord change is on (see [`Cmd::SetManual`]); reported also when stopped.
+    pub manual: bool,
+    /// Chord the manual mode jumps to at the next bar start.
+    pub queued_chord: Option<usize>,
+    /// A bridge (the intro of a plan, see [`Plan::with_intro`]) is playing; `chord_index` then
+    /// counts the chords of the bridge.
+    pub bridge: Option<BridgeState>,
+    /// The first pass of chord 0 after a bridge plays the landing chord (the tonic of the new
+    /// key) instead of chord 0 of the progression.
+    pub landing: bool,
+}
+
+/// Position in a bridge that is playing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BridgeState {
+    /// Index of the bridge chord that sounds now.
+    pub index: u8,
+    /// Chords in the bridge.
+    pub len: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,6 +319,20 @@ fn to_midi(chords: &[Vec<Note>]) -> Vec<Vec<u8>> {
 
 fn clamp_bpm(bpm: f64) -> Option<f64> {
     bpm.is_finite().then(|| bpm.clamp(MIN_BPM, MAX_BPM))
+}
+
+/// Bars from `start` to `bar` modulo `period` (> 0); `start` may lie after `bar` (a sequence
+/// start aligned back in time when the manual mode ends).
+fn bars_since(bar: u64, start: u64, period: u64) -> u64 {
+    (i128::from(bar) - i128::from(start)).rem_euclid(i128::from(period)) as u64
+}
+
+/// Bars since the Arp cycle restarts: of the chord ([`ArpRestart::PerChord`]) and of the
+/// free-running phase ([`ArpRestart::Free`]).
+#[derive(Debug, Clone, Copy)]
+struct ArpPhase {
+    in_chord: u64,
+    free: u64,
 }
 
 fn ns(d: Duration) -> u64 {
@@ -350,31 +423,104 @@ struct RtPart {
     chords: Vec<Vec<u8>>,
     /// `Some` for an Arp part.
     arp: Option<ArpTiming>,
+    /// `Some` for an Arp part with random direction.
+    rnd: Option<RndDir>,
     /// Notes whose NOTE ON went out and whose NOTE OFF has not, always on `route`. Every route
     /// change, mute or removal of the part releases them first.
     sounding: NoteList,
+    /// What chord 0 plays the first time after a bridge (see [`Plan::with_intro`]).
+    landing: Option<Landing>,
+}
+
+/// Chord 0 of a part as it lands on the tonic after a bridge, rendered off the real-time path.
+#[derive(Debug, Clone, PartialEq)]
+struct Landing {
+    /// Notes of a Pad or Bass chord, the cycle of an Arp.
+    notes: Vec<u8>,
+    /// The cycles in each of [`RND_DIRECTIONS`] of an Arp with random direction (else empty).
+    alt: Vec<Vec<u8>>,
+}
+
+/// The cycles of an Arp part in each of [`RND_DIRECTIONS`], rendered off the real-time path.
+#[derive(Debug, Clone, PartialEq)]
+struct RndDir {
+    /// Cycle of chord `index` in direction `d` at `index * RND_DIRECTIONS.len() + d`.
+    alt: Vec<Vec<u8>>,
+    /// Seed of [`next_direction`].
+    seed: u64,
+    /// Index of the chosen pattern in [`RND_DIRECTIONS`] (`None` when it is not one of them).
+    base: Option<u8>,
 }
 
 impl RtPart {
-    /// Events of one bar for chord `index` into `events`; `first_step` matters for Arp only.
-    fn bar_events_into(&self, index: usize, first_step: u64, events: &mut Vec<GridEvent>) {
+    /// The landing of chord `index`, when `landing` is on and the part has one for it.
+    fn landing_of(&self, index: usize, landing: bool) -> Option<&Landing> {
+        self.landing.as_ref().filter(|_| landing && index == 0)
+    }
+
+    /// The notes of chord `index` (the cycle of an Arp in its chosen direction): the landing
+    /// chord for chord 0 while `landing` is on, otherwise `chords[index]`.
+    fn chord(&self, index: usize, landing: bool) -> &[u8] {
+        match self.landing_of(index, landing) {
+            Some(l) => &l.notes,
+            None => &self.chords[index],
+        }
+    }
+
+    /// What chord `index` plays: the cycle in direction `dir` (an index into
+    /// [`RND_DIRECTIONS`]) for an Arp with random direction, otherwise [`Self::chord`].
+    fn cycle(&self, index: usize, dir: Option<u8>, landing: bool) -> &[u8] {
+        let d = dir.map(usize::from);
+        match (self.landing_of(index, landing), &self.rnd, d) {
+            (Some(l), Some(_), Some(d)) if d < l.alt.len() => &l.alt[d],
+            (None, Some(rnd), Some(d)) => &rnd.alt[index * RND_DIRECTIONS.len() + d],
+            _ => self.chord(index, landing),
+        }
+    }
+
+    /// Events of one bar for chord `index` in arp direction `dir` into `events`; `first_step`
+    /// and `dir` matter for Arp only.
+    fn bar_events_into(
+        &self,
+        index: usize,
+        dir: Option<u8>,
+        landing: bool,
+        first_step: u64,
+        events: &mut Vec<GridEvent>,
+    ) {
         match self.arp {
             Some(arp) => arp_bar_events_into(
                 self.rhythm,
-                &self.chords[index],
+                self.cycle(index, dir, landing),
                 first_step,
                 arp.ratchet,
                 self.velocity,
                 events,
             ),
-            None => bar_events_into(self.rhythm, &self.chords[index], self.velocity, events),
+            None => bar_events_into(
+                self.rhythm,
+                self.chord(index, landing),
+                self.velocity,
+                events,
+            ),
         }
+    }
+
+    /// Every chord this part can play: its chords, their random-direction cycles and the landing.
+    fn all_chords(&self) -> impl Iterator<Item = &Vec<u8>> {
+        self.chords
+            .iter()
+            .chain(self.rnd.iter().flat_map(|r| &r.alt))
+            .chain(
+                self.landing
+                    .iter()
+                    .flat_map(|l| std::iter::once(&l.notes).chain(&l.alt)),
+            )
     }
 
     /// Most events one bar of this part can give (any chord, any gate).
     fn max_bar_events(&self) -> usize {
-        self.chords
-            .iter()
+        self.all_chords()
             .map(|c| match self.arp {
                 Some(arp) => arp_event_count(self.rhythm, c.len(), arp.ratchet),
                 None => bar_event_count(self.rhythm, c.len()),
@@ -387,7 +533,7 @@ impl RtPart {
     /// largest chord of a Hold part.
     fn max_queued(&self) -> usize {
         match self.rhythm {
-            Rhythm::Hold => self.chords.iter().map(Vec::len).max().unwrap_or(0),
+            Rhythm::Hold => self.all_chords().map(Vec::len).max().unwrap_or(0),
             Rhythm::Steps { .. } => self.max_bar_events(),
         }
     }
@@ -412,16 +558,16 @@ impl RtPart {
         }
     }
 
-    /// Step phase of the Arp at `bar` (0 for other parts): the steps played since its cycle
-    /// restarted, which is a function of the bar number only.
-    fn first_step(&self, bar: u64, sequence_start: u64, chord_bars: ChordBars) -> u64 {
+    /// Step phase of the Arp (0 for other parts): the steps played since its cycle restarted.
+    /// `phase` gives the bars since the chord began and since the free-running phase began
+    /// (see [`Engine::arp_phase`]).
+    fn first_step(&self, phase: ArpPhase) -> u64 {
         let (Some(arp), Rhythm::Steps { rate, .. }) = (self.arp, self.rhythm) else {
             return 0;
         };
-        let since_sequence = bar.saturating_sub(sequence_start);
         let bars = match arp.restart {
-            ArpRestart::PerChord => since_sequence % chord_bars.bars(),
-            ArpRestart::Free => since_sequence,
+            ArpRestart::PerChord => phase.in_chord,
+            ArpRestart::Free => phase.free,
         };
         bars * u64::from(rate.steps_per_bar())
     }
@@ -463,24 +609,37 @@ impl RtPart {
         }
     }
 
-    /// NOTE OFF now of the sounding notes that are not in `chords[index]`; returns the notes
+    /// NOTE OFF now of the sounding notes that are not in [`Self::chord`]; returns the notes
     /// still sounding afterwards (all of them in the chord).
-    fn hold_release(&mut self, index: usize, out: &mut impl FnMut(Timed), at: u64) -> NoteList {
+    fn hold_release(
+        &mut self,
+        index: usize,
+        landing: bool,
+        out: &mut impl FnMut(Timed),
+        at: u64,
+    ) -> NoteList {
         let before = self.sounding;
         for &note in before.as_slice() {
-            if !self.chords[index].contains(&note) {
+            if !self.chord(index, landing).contains(&note) {
                 self.note_off(out, at, note);
             }
         }
         self.sounding
     }
 
-    /// A Hold part playing `chords[index]` now: releases the notes that leave the chord and
+    /// A Hold part playing [`Self::chord`] now: releases the notes that leave the chord and
     /// starts the ones that join it.
-    fn hold_sync_now(&mut self, index: usize, out: &mut impl FnMut(Timed), at: u64) {
-        let kept = self.hold_release(index, out, at);
-        for i in 0..self.chords[index].len() {
-            let note = self.chords[index][i];
+    fn hold_sync_now(&mut self, index: usize, landing: bool, out: &mut impl FnMut(Timed), at: u64) {
+        self.hold_release(index, landing, out, at);
+        self.hold_start(index, landing, out, at);
+    }
+
+    /// NOTE ON now of the notes of [`Self::chord`] that are not sounding; the second half of
+    /// [`Self::hold_sync_now`], after [`Self::hold_release`].
+    fn hold_start(&mut self, index: usize, landing: bool, out: &mut impl FnMut(Timed), at: u64) {
+        let kept = self.sounding;
+        for i in 0..self.chord(index, landing).len() {
+            let note = self.chord(index, landing)[i];
             if !kept.contains(note) {
                 self.note_on(out, at, note, self.velocity);
             }
@@ -500,6 +659,8 @@ pub struct Plan {
     scratch: Vec<GridEvent>,
     /// Queue entries this plan can need at once (clock pulses included).
     queue_need: usize,
+    /// The bridge played before this plan when it replaces another one (see [`Self::with_intro`]).
+    intro: Option<Box<Plan>>,
 }
 
 impl Clone for Plan {
@@ -509,27 +670,87 @@ impl Clone for Plan {
             chord_bars: self.chord_bars,
             scratch: Vec::with_capacity(self.scratch.capacity()),
             queue_need: self.queue_need,
+            intro: self.intro.clone(),
         }
     }
 }
 
 impl PartialEq for Plan {
     fn eq(&self, other: &Self) -> bool {
-        self.parts == other.parts && self.chord_bars == other.chord_bars
+        self.parts == other.parts
+            && self.chord_bars == other.chord_bars
+            && self.intro == other.intro
     }
 }
 
 impl Plan {
     fn new(parts: Vec<RtPart>, chord_bars: ChordBars) -> Self {
-        let scratch = parts.iter().map(RtPart::max_bar_events).max().unwrap_or(0);
-        let queue_need =
-            PULSES_PER_BAR as usize + parts.iter().map(RtPart::max_queued).sum::<usize>();
-        Self {
+        let mut plan = Self {
             parts,
             chord_bars,
-            scratch: Vec::with_capacity(scratch),
-            queue_need,
+            ..Self::default()
+        };
+        plan.scratch = Vec::with_capacity(plan.scratch_need());
+        plan.queue_need = plan.own_queue_need();
+        plan
+    }
+
+    fn scratch_need(&self) -> usize {
+        self.parts
+            .iter()
+            .map(RtPart::max_bar_events)
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn own_queue_need(&self) -> usize {
+        PULSES_PER_BAR as usize + self.parts.iter().map(RtPart::max_queued).sum::<usize>()
+    }
+
+    /// This plan with a bridge: when a [`Cmd::ReplacePlan`] with [`ApplyAt::NextBar`] or
+    /// [`ApplyAt::NextSequence`] takes it in, the engine plays `intro` first (all its chords,
+    /// once) and then installs this plan by itself, from its chord 0. `landing` is this plan
+    /// rendered with the tonic in chord 0; its chord 0 is kept in the parts (by [`PartId`]) for
+    /// the first pass after the bridge. An empty `intro` is ignored, and the intro of `intro` is
+    /// dropped. [`ApplyAt::Immediate`] and the start commands drop the bridge. Allocates; do it
+    /// off the real-time path.
+    pub fn with_intro(mut self, mut intro: Plan, landing: Option<Plan>) -> Plan {
+        if intro.len() == 0 {
+            return self;
         }
+        intro.intro = None;
+        if let Some(landing) = landing {
+            for part in &mut self.parts {
+                let Some(l) = landing.parts.iter().find(|l| l.id == part.id) else {
+                    continue;
+                };
+                let Some(notes) = l.chords.first() else {
+                    continue;
+                };
+                let alt = l
+                    .rnd
+                    .as_ref()
+                    .map(|r| r.alt.iter().take(RND_DIRECTIONS.len()).cloned().collect())
+                    .unwrap_or_default();
+                part.landing = Some(Landing {
+                    notes: notes.clone(),
+                    alt,
+                });
+            }
+        }
+        let scratch = self
+            .scratch_need()
+            .max(self.scratch.capacity())
+            .max(intro.scratch.capacity());
+        if scratch > self.scratch.capacity() {
+            self.scratch = Vec::with_capacity(scratch);
+        }
+        self.queue_need = self
+            .own_queue_need()
+            .max(self.queue_need)
+            .max(intro.queue_need);
+        self.intro = Some(Box::new(intro));
+        self
     }
 
     /// Renders `parts` against `progression` (this allocates; do it off the real-time path).
@@ -549,7 +770,7 @@ impl Plan {
 
     /// Whether dropping the plan frees memory.
     fn owns_heap(&self) -> bool {
-        self.parts.capacity() > 0 || self.scratch.capacity() > 0
+        self.parts.capacity() > 0 || self.scratch.capacity() > 0 || self.intro.is_some()
     }
 
     /// Number of chords in the progression (equal for all parts); 0 for an empty plan.
@@ -562,9 +783,9 @@ impl Plan {
     }
 
     fn chord_index(&self, bar: u64, sequence_start: u64) -> usize {
-        match self.len() {
+        match self.sequence_bars() {
             0 => 0,
-            len => ((bar.saturating_sub(sequence_start) / self.chord_bars.bars()) % len) as usize,
+            period => (bars_since(bar, sequence_start, period) / self.chord_bars.bars()) as usize,
         }
     }
 
@@ -610,11 +831,25 @@ fn compile(parts: &[PartSpec], progression: &Progression, chord_bars: ChordBars)
                 }),
                 _ => None,
             },
+            rnd: rnd_dir(spec, progression),
             sounding: NoteList::default(),
+            landing: None,
         });
     }
     rt.sort_by_key(|p| p.id);
     Some(Plan::new(rt, chord_bars))
+}
+
+fn rnd_dir(spec: &PartSpec, progression: &Progression) -> Option<RndDir> {
+    let PartNotes::Arp(config) = spec.notes else {
+        return None;
+    };
+    let (alt, seed) = spec.render_directions(progression)?;
+    let base = RND_DIRECTIONS
+        .iter()
+        .position(|&p: &ArpPattern| p == config.pattern)
+        .map(|d| d as u8);
+    Some(RndDir { alt, seed, base })
 }
 
 /// The plan of [`Cmd::Start`] / [`Cmd::Replace`]: a lone Pad, one chord per bar.
@@ -632,7 +867,9 @@ fn legacy_plan(chords: &[Vec<Note>], route: Route, config: &Config) -> Plan {
             },
             chords: to_midi(chords),
             arp: None,
+            rnd: None,
             sounding: NoteList::default(),
+            landing: None,
         }],
         ChordBars::One,
     )
@@ -686,8 +923,19 @@ pub struct Engine {
     pending: Option<(Box<Plan>, ApplyAt)>,
     playing: bool,
     bars_started: u64,
-    /// Bar index at which the current progression's chord 0 sounds (or would sound).
+    /// Bar index at which the current progression's chord 0 sounds (or would sound). It may lie
+    /// after the current bar once the manual mode ends (only its value modulo the sequence
+    /// length counts then).
     sequence_start: u64,
+    /// Bar from which an Arp with [`ArpRestart::Free`] counts its steps: the start or the last
+    /// [`ApplyAt::NextSequence`] taken in. Leaving the manual mode does not move it.
+    free_start: u64,
+    /// Manual chord change: the chord is `held` (since bar `chord_start`) instead of a function
+    /// of the bar number, until a `queued` jump takes effect at a bar start.
+    manual: bool,
+    held: usize,
+    chord_start: u64,
+    queued: Option<usize>,
     /// Start and length of the bar that started last, in nanoseconds.
     bar_start: u64,
     bar_len: u64,
@@ -703,6 +951,18 @@ pub struct Engine {
     sync_active: PortSet,
     /// Plans let go of on the real-time path, waiting for [`Engine::take_retired`].
     retired: [Option<RetiredPlan>; RETIRED_SLOTS],
+    /// Direction of the Arp with random direction (index into [`RND_DIRECTIONS`]); `None` =
+    /// the chosen pattern, as on the first chord after a start.
+    arp_dir: Option<u8>,
+    /// Chords (slots) begun since the start.
+    chord_ordinal: u64,
+    /// The plan waiting for the bridge (the intro, now in `plan`) to end at bar `intro_end`.
+    follow: Option<Box<Plan>>,
+    intro_end: u64,
+    /// Chord 0 plays the landing of the parts (the first pass after a bridge, see
+    /// [`Plan::with_intro`]) until the next chord begins: the block of chord 0 in auto mode, the
+    /// first jump in manual mode. Any other plan installed, `Stop` and the starts end it.
+    landing: bool,
 }
 
 impl Engine {
@@ -726,6 +986,11 @@ impl Engine {
             playing: false,
             bars_started: 0,
             sequence_start: 0,
+            free_start: 0,
+            manual: false,
+            held: 0,
+            chord_start: 0,
+            queued: None,
             bar_start: 0,
             bar_len: 0,
             next_bar: 0,
@@ -735,6 +1000,11 @@ impl Engine {
             sync: SyncConfig::default(),
             sync_active: PortSet::new(),
             retired: [const { None }; RETIRED_SLOTS],
+            arp_dir: None,
+            chord_ordinal: 0,
+            follow: None,
+            intro_end: 0,
+            landing: false,
         }
     }
 
@@ -744,7 +1014,7 @@ impl Engine {
     /// The real-time API ([`Self::poll_into`], [`Self::handle_into`]) never frees memory: every
     /// plan it drops is kept here instead. Call this after each block and drop what it returns
     /// on a thread that may free memory (for example, send it through a channel). The engine
-    /// keeps up to 8 retired plans (one call retires at most 3); if they are never collected,
+    /// keeps up to 8 retired plans (one call retires at most 6); if they are never collected,
     /// further plans are dropped in place, which frees memory on the calling thread.
     /// [`Self::poll`] and [`Self::handle`] drop retired plans themselves.
     pub fn take_retired(&mut self) -> Option<RetiredPlan> {
@@ -768,25 +1038,33 @@ impl Engine {
 
     pub fn state(&self) -> State {
         let bar = self.bars_started.saturating_sub(1);
-        let chord_index = if self.playing {
-            self.plan.chord_index(bar, self.sequence_start)
-        } else {
-            0
-        };
+        let chord_index = if self.playing { self.index_at(bar) } else { 0 };
         State {
             playing: self.playing,
             bar: if self.playing { bar } else { 0 },
             chord_index,
             bpm: self.config.bpm,
             pending_replace: self.pending.is_some(),
+            manual: self.manual,
+            queued_chord: self.queued,
+            bridge: self.bridge_state(chord_index),
+            landing: self.playing && self.landing,
         }
+    }
+
+    fn bridge_state(&self, index: usize) -> Option<BridgeState> {
+        if !self.playing || self.follow.is_none() {
+            return None;
+        }
+        Some(BridgeState {
+            index: u8::try_from(index).unwrap_or(u8::MAX),
+            len: u8::try_from(self.plan.len()).unwrap_or(u8::MAX),
+        })
     }
 
     /// The parts that are playing (empty when stopped) and the count of refused commands.
     pub fn parts_state(&self) -> PartsState {
-        let index = self
-            .plan
-            .chord_index(self.bars_started.saturating_sub(1), self.sequence_start);
+        let index = self.index_at(self.bars_started.saturating_sub(1));
         let parts = if self.playing {
             self.plan
                 .parts
@@ -797,7 +1075,7 @@ impl Engine {
                     muted: p.muted,
                     velocity: p.velocity,
                     rhythm: p.rhythm,
-                    notes: p.chords[index].clone(),
+                    notes: p.chord(index, self.landing).to_vec(),
                 })
                 .collect()
         } else {
@@ -863,7 +1141,7 @@ impl Engine {
     /// Like [`Self::handle`], but every action goes to `out`, in order. Without heap
     /// allocation or deallocation for [`Cmd::StartPlan`], [`Cmd::ReplacePlan`] and every
     /// command that carries no `Vec` (mute, route, velocity, gate, Stop, Panic, tempo, sync,
-    /// Shutdown); the plans it lets go of wait for [`Self::take_retired`]. The other commands
+    /// manual chord change, Shutdown); the plans it lets go of wait for [`Self::take_retired`]. The other commands
     /// (`Start`, `Replace`, `StartParts`, `StartPartsAt`, `ReplaceParts`) render their plan here
     /// and so allocate.
     pub fn handle_into(&mut self, now: Duration, cmd: Cmd, mut out: impl FnMut(Timed)) {
@@ -931,9 +1209,13 @@ impl Engine {
             } => self.set_gate(now, part, gate_permille, out),
             Cmd::Stop | Cmd::Shutdown => {
                 self.playing = false;
+                self.landing = false;
                 self.clear_pending();
+                self.drop_bridge();
                 self.bars_started = 0;
                 self.sequence_start = 0;
+                self.free_start = 0;
+                self.reset_cursor(0);
                 self.queue.clear();
                 let old = std::mem::take(&mut self.plan);
                 self.retire(Retired::Bare(old));
@@ -958,12 +1240,159 @@ impl Engine {
                 }
             }
             Cmd::SetSync(config) => self.set_sync(now, config, out),
+            Cmd::SetManual(on) => self.set_manual(now, on, out),
+            Cmd::QueueChord(index) => self.queue_chord(now, Some(usize::from(index)), out),
+            Cmd::NextChord => self.queue_chord(now, None, out),
+        }
+    }
+
+    /// Chord index of `bar`: the held chord in manual mode, otherwise a function of the bar
+    /// number. The only source of the chord index.
+    fn index_at(&self, bar: u64) -> usize {
+        if self.cursor_manual() {
+            self.held
+        } else {
+            self.plan.chord_index(bar, self.sequence_start)
+        }
+    }
+
+    /// Arp phase of `bar`: a chord begins at its slot boundary in auto mode, at `chord_start`
+    /// (the jump, then every `chord_bars` while it is held) in manual mode.
+    fn arp_phase(&self, bar: u64) -> ArpPhase {
+        let chord_bars = self.plan.chord_bars.bars();
+        let in_chord = if self.cursor_manual() {
+            bar.saturating_sub(self.chord_start) % chord_bars
+        } else {
+            bars_since(bar, self.sequence_start, chord_bars)
+        };
+        ArpPhase {
+            in_chord,
+            free: bar.saturating_sub(self.free_start),
+        }
+    }
+
+    /// The manual cursor picks the chord: manual mode, and no bridge playing (a bridge plays its
+    /// chords one after another, as in auto mode).
+    fn cursor_manual(&self) -> bool {
+        self.manual && self.follow.is_none()
+    }
+
+    /// Keeps the cursor inside the progression of a plan just taken in at `bar`: a held chord
+    /// past its end falls back to chord 0 (from `bar`), a queued jump past its end is dropped.
+    fn fit_cursor(&mut self, bar: u64) {
+        let len = self.plan.len() as usize;
+        if self.held >= len {
+            self.held = 0;
+            self.chord_start = bar;
+        }
+        if self.queued.is_some_and(|q| q >= len) {
+            self.queued = None;
+        }
+    }
+
+    fn reset_cursor(&mut self, first_bar: u64) {
+        self.held = 0;
+        self.chord_start = first_bar;
+        self.queued = None;
+    }
+
+    fn set_manual(&mut self, now: Duration, on: bool, out: &mut impl FnMut(Timed)) {
+        if on == self.manual {
+            return;
+        }
+        if !self.playing {
+            self.manual = on;
+            return;
+        }
+        // bar starts that are already due belong to the old mode
+        self.poll_inner(now, out);
+        if self.follow.is_some() {
+            // the bridge keeps its course; the new mode starts with its end (manual: chord 0)
+            self.queued = None;
+            self.manual = on;
+            return;
+        }
+        let bar = self.current_bar();
+        let chord_bars = self.plan.chord_bars.bars();
+        if on {
+            self.held = self.current_index();
+            let since = bars_since(bar, self.sequence_start, chord_bars);
+            self.chord_start = bar.saturating_sub(since);
+        } else if self.plan.len() > 0 {
+            // the held chord plays out its block of `chord_bars`, then the progression goes on
+            // from the chord after it
+            let block = bar - bar.saturating_sub(self.chord_start) % chord_bars;
+            let back = self.held as u64 * chord_bars;
+            self.sequence_start = match block.checked_sub(back) {
+                Some(start) => start,
+                None => block + self.plan.sequence_bars() - back,
+            };
+        }
+        self.queued = None;
+        self.manual = on;
+    }
+
+    /// Queues a jump to `target`, or to the chord after the queued (or held) one when `None`.
+    fn queue_chord(&mut self, now: Duration, target: Option<usize>, out: &mut impl FnMut(Timed)) {
+        if !self.manual || !self.playing {
+            return;
+        }
+        // a bar start that is already due plays the chord without this jump
+        self.poll_inner(now, out);
+        let len = self.plan.len() as usize;
+        // during a bridge the cursor is suspended (chord 0 is held after it)
+        if len == 0 || self.follow.is_some() {
+            return;
+        }
+        let target = target.unwrap_or_else(|| (self.queued.unwrap_or(self.held) + 1) % len);
+        if target < len {
+            self.queued = Some(target);
         }
     }
 
     fn clear_pending(&mut self) {
         if let Some((plan, _)) = self.pending.take() {
             self.retire(Retired::Boxed(plan));
+        }
+    }
+
+    /// Lets go of a bridge that is playing: the plan waiting for it is retired.
+    fn drop_bridge(&mut self) {
+        if let Some(follow) = self.follow.take() {
+            self.retire(Retired::Boxed(follow));
+        }
+    }
+
+    /// Lets go of the bridge `plan` carries (for the commands that never play one).
+    fn drop_intro(&mut self, plan: &mut Plan) {
+        if let Some(intro) = plan.intro.take() {
+            self.retire(Retired::Boxed(intro));
+        }
+    }
+
+    /// The plans other than the current one: the queued replacement, its bridge, and the plan
+    /// waiting for a bridge to end. Mute, route, velocity and gate changes apply to them too.
+    fn waiting_plans(&self) -> [Option<&Plan>; 3] {
+        let pending = self.pending.as_ref().map(|(plan, _)| &**plan);
+        [
+            pending,
+            pending.and_then(|p| p.intro.as_deref()),
+            self.follow.as_deref(),
+        ]
+    }
+
+    /// Applies `f` to part `id` of every plan of [`Self::waiting_plans`] that has it.
+    fn waiting_parts_mut(&mut self, id: PartId, mut f: impl FnMut(&mut RtPart)) {
+        if let Some((plan, _)) = self.pending.as_mut() {
+            if let Some(intro) = plan.intro.as_mut().and_then(|i| i.part_mut(id)) {
+                f(intro);
+            }
+            if let Some(part) = plan.part_mut(id) {
+                f(part);
+            }
+        }
+        if let Some(part) = self.follow.as_mut().and_then(|p| p.part_mut(id)) {
+            f(part);
         }
     }
 
@@ -1033,13 +1462,21 @@ impl Engine {
                 action: Action::AllNotesOff { port: None },
             });
         }
+        let mut plan = plan;
+        self.drop_intro(&mut plan);
+        self.drop_bridge();
         self.swap_in(plan);
+        self.landing = false;
         self.clear_pending();
         self.playing = true;
         // a restart sends Start again, without a Stop in between
         self.sync_active = PortSet::new();
         self.bars_started = first_bar.min(MAX_FIRST_BAR);
         self.sequence_start = 0;
+        self.free_start = 0;
+        self.reset_cursor(self.bars_started);
+        self.arp_dir = None;
+        self.chord_ordinal = 0;
         self.next_bar = ns(now);
         self.queue.clear();
         self.poll_inner(now, out);
@@ -1070,22 +1507,34 @@ impl Engine {
             ApplyAt::Immediate => {
                 self.poll_inner(now, out);
                 self.clear_pending();
+                self.drop_bridge();
+                let mut plan = plan;
+                self.drop_intro(&mut plan);
                 self.apply_now(ns(now), plan, out);
             }
         }
     }
 
-    /// Swaps the plan in the middle of a bar (see [`ApplyAt::Immediate`]).
+    /// Swaps the plan in the middle of a bar (see [`ApplyAt::Immediate`]). Every NOTE OFF of all
+    /// parts goes out before the first NOTE ON, so no part's new note precedes another release
+    /// at the same instant.
     fn apply_now(&mut self, now: u64, plan: Box<Plan>, out: &mut impl FnMut(Timed)) {
         let was_sounding = self.install(plan, now, out);
+        self.fit_cursor(self.current_bar());
         let index = self.current_index();
+        let landing = self.landing;
+        for part in self.plan.parts.iter_mut() {
+            if !part.muted && part.rhythm == Rhythm::Hold {
+                part.hold_release(index, landing, out, now);
+            }
+        }
         for idx in 0..self.plan.parts.len() {
             let part = &mut self.plan.parts[idx];
             if part.muted {
                 continue;
             }
             match part.rhythm {
-                Rhythm::Hold => part.hold_sync_now(index, out, now),
+                Rhythm::Hold => part.hold_start(index, landing, out, now),
                 Rhythm::Steps { .. } => {
                     if was_sounding[part.id as usize] {
                         self.retrigger(idx, index, now, out);
@@ -1122,6 +1571,7 @@ impl Engine {
             }
         }
         self.swap_in(new);
+        self.landing = false;
         // the clock pulses of the bar go on; the notes are rebuilt by the caller
         self.queue.retain(|e| e.kind == QueuedKind::Clock);
         was_sounding
@@ -1132,25 +1582,21 @@ impl Engine {
     }
 
     fn current_index(&self) -> usize {
-        self.plan
-            .chord_index(self.current_bar(), self.sequence_start)
+        self.index_at(self.current_bar())
     }
 
     /// NOTE ON, at `now`, of the step of part `idx` that is running (only when its NOTE OFF is
     /// still ahead).
     fn retrigger(&mut self, idx: usize, index: usize, now: u64, out: &mut impl FnMut(Timed)) {
         let (start, len) = (self.bar_start, self.bar_len);
-        let first_step = self.plan.parts[idx].first_step(
-            self.current_bar(),
-            self.sequence_start,
-            self.plan.chord_bars,
-        );
+        let first_step = self.plan.parts[idx].first_step(self.arp_phase(self.current_bar()));
+        let (dir, landing) = (self.arp_dir, self.landing);
         let Plan { parts, scratch, .. } = &mut self.plan;
         let part = &mut parts[idx];
         if part.rhythm == Rhythm::Hold {
             return;
         }
-        part.bar_events_into(index, first_step, scratch);
+        part.bar_events_into(index, dir, landing, first_step, scratch);
         let events = &*scratch;
         let time = |tick| tick_time(start, len, tick);
         let Some(current) = events
@@ -1189,14 +1635,9 @@ impl Engine {
     fn rebuild_part_releasing(&mut self, idx: usize, now: u64) -> NoteList {
         let (start, len) = (self.bar_start, self.bar_len);
         let index = self.current_index();
-        let bar = self.current_bar();
-        let sequence_start = self.sequence_start;
-        let Plan {
-            parts,
-            scratch,
-            chord_bars,
-            ..
-        } = &mut self.plan;
+        let phase = self.arp_phase(self.current_bar());
+        let (dir, landing) = (self.arp_dir, self.landing);
+        let Plan { parts, scratch, .. } = &mut self.plan;
         let part = &parts[idx];
         let id = part.id;
         self.queue.retain(|e| e.part != Some(id));
@@ -1205,8 +1646,7 @@ impl Engine {
         }
         let step = part.unit_ticks();
         let time = |tick| tick_time(start, len, tick);
-        let first_step = part.first_step(bar, sequence_start, *chord_bars);
-        part.bar_events_into(index, first_step, scratch);
+        part.bar_events_into(index, dir, landing, part.first_step(phase), scratch);
         let mut ends_ahead = NoteList::default();
         for &e in scratch.iter() {
             let started = time(e.tick / step * step) <= now;
@@ -1255,15 +1695,9 @@ impl Engine {
             return;
         }
         self.poll_inner(now, out);
-        if let Some(part) = self
-            .pending
-            .as_mut()
-            .and_then(|(plan, _)| plan.part_mut(id))
-        {
-            part.muted = muted;
-        }
+        self.waiting_parts_mut(id, |part| part.muted = muted);
         let now = ns(now);
-        let index = self.current_index();
+        let (index, landing) = (self.current_index(), self.landing);
         let Some(part) = self.plan.part_mut(id) else {
             return;
         };
@@ -1275,7 +1709,7 @@ impl Engine {
             part.release_all(out, now);
             self.queue.retain(|e| e.part != Some(id));
         } else if part.rhythm == Rhythm::Hold {
-            part.hold_sync_now(index, out, now);
+            part.hold_sync_now(index, landing, out, now);
         } else if let Some(idx) = self.plan.parts.iter().position(|p| p.id == id) {
             self.rebuild_part(idx, now);
         }
@@ -1293,13 +1727,7 @@ impl Engine {
         }
         self.poll_inner(now, out);
         let velocity = velocity.clamp(1, 127);
-        if let Some(part) = self
-            .pending
-            .as_mut()
-            .and_then(|(plan, _)| plan.part_mut(id))
-        {
-            part.velocity = velocity;
-        }
+        self.waiting_parts_mut(id, |part| part.velocity = velocity);
         let Some(idx) = self.plan.parts.iter().position(|p| p.id == id) else {
             return;
         };
@@ -1312,13 +1740,9 @@ impl Engine {
             return;
         }
         self.poll_inner(now, out);
-        if let Some(part) = self
-            .pending
-            .as_mut()
-            .and_then(|(plan, _)| plan.part_mut(id))
-        {
+        self.waiting_parts_mut(id, |part| {
             part.set_gate(gate);
-        }
+        });
         let Some(idx) = self.plan.parts.iter().position(|p| p.id == id) else {
             return;
         };
@@ -1345,20 +1769,14 @@ impl Engine {
         }
         if route.channel > 15
             || taken(&self.plan)
-            || self.pending.as_ref().is_some_and(|(p, _)| taken(p))
+            || self.waiting_plans().into_iter().flatten().any(taken)
         {
             self.rejected += 1;
             return;
         }
-        if let Some(part) = self
-            .pending
-            .as_mut()
-            .and_then(|(plan, _)| plan.part_mut(id))
-        {
-            part.route = route;
-        }
+        self.waiting_parts_mut(id, |part| part.route = route);
         let now = ns(now);
-        let index = self.current_index();
+        let (index, landing) = (self.current_index(), self.landing);
         let Some(part) = self.plan.part_mut(id) else {
             return;
         };
@@ -1372,7 +1790,7 @@ impl Engine {
         });
         part.route = route;
         if !part.muted && part.rhythm == Rhythm::Hold {
-            part.hold_sync_now(index, out, now);
+            part.hold_sync_now(index, landing, out, now);
         }
     }
 
@@ -1471,46 +1889,137 @@ impl Engine {
 
     fn is_sequence_start(&self, bar: u64) -> bool {
         let len = self.plan.sequence_bars();
-        len > 0 && bar.saturating_sub(self.sequence_start).is_multiple_of(len)
+        len > 0 && bars_since(bar, self.sequence_start, len) == 0
+    }
+
+    /// Counts the chord that begins at `bar` and, after the first chord since the start, draws
+    /// the direction of an Arp with random direction (other plans keep `arp_dir` `None`). A
+    /// chord begins at a slot boundary in auto mode and only with a jump taken (`jumped`) in
+    /// manual mode, never when the held chord loops.
+    /// Returns whether a chord begins.
+    fn begin_chord(&mut self, bar: u64, jumped: bool) -> bool {
+        let begins = if self.cursor_manual() {
+            jumped
+        } else {
+            bars_since(bar, self.sequence_start, self.plan.chord_bars.bars()) == 0
+        };
+        if self.chord_ordinal > 0 && !begins {
+            return false;
+        }
+        if self.chord_ordinal > 0 {
+            let ordinal = self.chord_ordinal;
+            let prev = self.arp_dir;
+            self.arp_dir = self
+                .plan
+                .parts
+                .iter()
+                .find_map(|p| p.rnd.as_ref())
+                .map(|r| next_direction(r.seed, ordinal, prev.or(r.base)));
+        }
+        self.chord_ordinal += 1;
+        true
+    }
+
+    /// The bridge is over at bar `bar` (starting at `at`): the plan waiting for it is installed
+    /// and its progression starts there, unless another replacement is queued (that one is
+    /// taken in instead and the waiting plan is let go of).
+    fn end_bridge(&mut self, bar: u64, at: u64, out: &mut impl FnMut(Timed)) {
+        let Some(follow) = self.follow.take() else {
+            return;
+        };
+        self.sequence_start = bar;
+        self.free_start = bar;
+        if self.manual {
+            self.reset_cursor(bar);
+        }
+        if self.pending.is_some() {
+            self.retire(Retired::Boxed(follow));
+        } else {
+            let landing = follow.parts.iter().any(|p| p.landing.is_some());
+            self.install(follow, at, out);
+            self.landing = landing;
+        }
     }
 
     fn start_bar(&mut self, out: &mut impl FnMut(Timed)) {
         let bar = self.bars_started;
         let at = self.next_bar;
         self.start_clock(at, out);
+        let bridge_ends = self.follow.is_some() && bar >= self.intro_end;
+        if bridge_ends {
+            self.end_bridge(bar, at, out);
+        }
+        // in manual mode a sequence ends with the next jump taken
         let take = match &self.pending {
-            Some((_, ApplyAt::NextSequence)) => self.is_sequence_start(bar),
+            // a replacement waits for the bridge; at its end it is taken in at once
+            _ if self.follow.is_some() => false,
+            Some(_) if bridge_ends => true,
+            // in manual mode a bridge starts at the next bar
+            Some((plan, _)) if self.manual && plan.intro.is_some() => true,
+            Some((_, ApplyAt::NextSequence)) if self.manual => self.queued.is_some(),
+            Some((plan, ApplyAt::NextSequence)) => {
+                // a bridge stands in for the last bars of the sequence, or follows it when the
+                // replacement came too late for that
+                let bridge = plan.intro.as_ref().map_or(0, |i| i.sequence_bars());
+                self.is_sequence_start(bar) || (bridge > 0 && self.is_sequence_start(bar + bridge))
+            }
             Some(_) => true,
             None => false,
         };
         if take {
-            if let Some((plan, when)) = self.pending.take() {
-                if when == ApplyAt::NextSequence {
+            if let Some((mut plan, when)) = self.pending.take() {
+                if let Some(intro) = plan.intro.take() {
+                    self.intro_end = bar + intro.sequence_bars();
+                    self.install(intro, at, out);
+                    self.follow = Some(plan);
                     self.sequence_start = bar;
+                    // the manual cursor is suspended until the bridge ends
+                    self.queued = None;
+                } else {
+                    self.install(plan, at, out);
                 }
-                self.install(plan, at, out);
+                if self.follow.is_none() {
+                    if when == ApplyAt::NextSequence {
+                        self.sequence_start = bar;
+                        self.free_start = bar;
+                        // the jump that takes the plan in is made, to chord 0 when past the end
+                        let len = self.plan.len() as usize;
+                        self.queued = self.queued.map(|q| if q < len { q } else { 0 });
+                    }
+                    self.fit_cursor(bar);
+                }
+            }
+        }
+        let mut jumped = false;
+        if self.cursor_manual() {
+            if let Some(target) = self.queued.take() {
+                self.held = target;
+                self.chord_start = bar;
+                jumped = true;
             }
         }
         self.bar_start = at;
         self.bar_len = ns(bar_duration(self.config.bpm));
         self.queue_pulses();
-        let index = self.plan.chord_index(bar, self.sequence_start);
-        let sequence_start = self.sequence_start;
+        // chord 0 held after a bridge is a new chord, as a jump
+        let landed = bridge_ends && self.follow.is_none() && self.cursor_manual();
+        // the landing lasts until the next chord begins: the block of chord 0, or the first jump
+        if self.begin_chord(bar, jumped || landed) && !bridge_ends {
+            self.landing = false;
+        }
+        let index = self.index_at(bar);
+        let phase = self.arp_phase(bar);
+        let (dir, landing) = (self.arp_dir, self.landing);
         let (start, len) = (self.bar_start, self.bar_len);
-        let Plan {
-            parts,
-            scratch,
-            chord_bars,
-            ..
-        } = &mut self.plan;
+        let Plan { parts, scratch, .. } = &mut self.plan;
         for part in parts.iter_mut() {
             if part.muted {
                 continue;
             }
             match part.rhythm {
                 Rhythm::Hold => {
-                    let kept = part.hold_release(index, out, at);
-                    for &note in &part.chords[index] {
+                    let kept = part.hold_release(index, landing, out, at);
+                    for &note in part.chord(index, landing) {
                         if !kept.contains(note) {
                             enqueue(
                                 &mut self.queue,
@@ -1528,8 +2037,7 @@ impl Engine {
                     }
                 }
                 Rhythm::Steps { .. } => {
-                    let first_step = part.first_step(bar, sequence_start, *chord_bars);
-                    part.bar_events_into(index, first_step, scratch);
+                    part.bar_events_into(index, dir, landing, part.first_step(phase), scratch);
                     for e in scratch.iter() {
                         enqueue(
                             &mut self.queue,
@@ -1805,7 +2313,11 @@ mod tests {
                 bar: 0,
                 chord_index: 0,
                 bpm: 120.0,
-                pending_replace: false
+                pending_replace: false,
+                manual: false,
+                queued_chord: None,
+                bridge: None,
+                landing: false,
             }
         );
         e.handle(clock.now(), c_f_g());
@@ -2384,5 +2896,58 @@ mod tests {
         for (i, t) in starts.iter().enumerate() {
             assert_eq!(*t, bar * i as u32);
         }
+    }
+
+    #[test]
+    fn with_intro_carries_the_landing_and_room_for_both_plans() {
+        use crate::engine_parts_tests::{chord_bass, pad, prog, steps};
+        use crate::grid::Rate;
+        let parts = vec![
+            pad(steps(Rate::Bar, 900)),
+            chord_bass(steps(Rate::Eighth, 500)),
+            PartSpec {
+                rhythm: steps(Rate::SixteenthTriplet, 500),
+                ..PartSpec::arp(impro_core::ArpConfig {
+                    ratchet: 4,
+                    rnd_dir: true,
+                    ..impro_core::ArpConfig::default()
+                })
+            },
+        ];
+        let build = |degrees: &[usize]| {
+            Plan::build(&parts, &prog(degrees), ChordBars::One).expect("valid plan")
+        };
+        let target = build(&[5, 1, 4, 0]);
+        let need = target.queue_need;
+        // the bridge has more chords (so a longer arp cycle) than the target
+        let intro = Plan::build(&[parts[2]], &prog(&[2, 6]), ChordBars::One)
+            .expect("valid plan")
+            .with_intro(build(&[0]), None);
+        assert!(intro.intro.is_some());
+        let with = target.with_intro(intro, Some(build(&[0, 1, 4, 0])));
+        for part in &with.parts {
+            let landing = part.landing.as_ref().expect("landing of every part");
+            assert_eq!(
+                landing.notes,
+                build(&[0, 1, 4, 0])
+                    .parts
+                    .iter()
+                    .find(|p| p.id == part.id)
+                    .unwrap()
+                    .chords[0]
+            );
+            let alt = if part.rnd.is_some() {
+                RND_DIRECTIONS.len()
+            } else {
+                0
+            };
+            assert_eq!(landing.alt.len(), alt);
+        }
+        let intro = with.intro.as_ref().expect("intro");
+        assert!(intro.intro.is_none(), "a bridge has no bridge of its own");
+        assert!(with.queue_need >= need);
+        assert!(with.queue_need >= intro.queue_need);
+        assert!(with.scratch.capacity() >= intro.scratch.capacity());
+        assert!(with.scratch.capacity() >= with.scratch_need());
     }
 }

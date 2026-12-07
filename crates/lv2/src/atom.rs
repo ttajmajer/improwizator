@@ -185,6 +185,33 @@ pub unsafe fn read_position(seq: *const Atom, urids: &Urids) -> Position {
     pos
 }
 
+/// Calls `f` with the bytes of every `midi:MidiEvent` of an input `atom:Sequence`, in order.
+/// Does not allocate.
+///
+/// # Safety
+/// `seq` must point to a valid atom whose `size` bytes of body are readable.
+pub unsafe fn for_each_midi(seq: *const Atom, urids: &Urids, mut f: impl FnMut(&[u8])) {
+    let head: Atom = rd(seq as *const u8);
+    if head.type_ != urids.sequence || (head.size as usize) < SEQ_BODY_HEADER {
+        return;
+    }
+    let body = (seq as *const u8).add(ATOM_HEADER);
+    let size = head.size as usize;
+    let mut off = SEQ_BODY_HEADER;
+    while off + EVENT_HEADER <= size {
+        let ev = body.add(off);
+        let a: Atom = rd(ev.add(8));
+        let len = a.size as usize;
+        if off + EVENT_HEADER + len > size {
+            break;
+        }
+        if a.type_ == urids.midi_event {
+            f(std::slice::from_raw_parts(ev.add(EVENT_HEADER), len));
+        }
+        off += EVENT_HEADER + pad8(len);
+    }
+}
+
 unsafe fn read_properties(mut p: *const u8, mut left: usize, urids: &Urids, pos: &mut Position) {
     while left >= 16 {
         let key: u32 = rd(p);

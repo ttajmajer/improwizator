@@ -10,9 +10,13 @@ mod engine_active_tests;
 #[cfg(test)]
 mod engine_arp_tests;
 #[cfg(test)]
+mod engine_bridge_tests;
+#[cfg(test)]
 mod engine_first_bar_tests;
 #[cfg(test)]
 mod engine_gate_tests;
+#[cfg(test)]
+mod engine_manual_tests;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod engine_parts_tests;
@@ -27,8 +31,8 @@ pub use active::{ActiveNotes, FlushEvent, CHANNELS, KEYS, MAX_PORTS};
 pub use arp_grid::{arp_bar_events, MAX_RATCHET};
 pub use clock::{Clock, MonotonicClock, VirtualClock};
 pub use engine::{
-    bar_duration, Action, ApplyAt, Cmd, Config, Engine, Plan, RetiredPlan, State, Timed,
-    BEATS_PER_BAR, CHANNEL, MAX_BPM, MIN_BPM,
+    bar_duration, Action, ApplyAt, BridgeState, Cmd, Config, Engine, Plan, RetiredPlan, State,
+    Timed, BEATS_PER_BAR, CHANNEL, MAX_BPM, MIN_BPM,
 };
 pub use grid::{
     bar_events, gate_ticks, tick_time, Accent, GridEvent, GridKind, Rate, Rhythm, ACCENT_BOOST,

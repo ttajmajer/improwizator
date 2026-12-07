@@ -24,7 +24,7 @@
 //! window, so Smooth then equals Off.
 
 use crate::voicing::{MAX_NOTE, MIN_NOTE};
-use crate::{chord_pitch_classes, chord_pool, ChordStep, ChordType, Key, Note, PitchClass};
+use crate::{ChordSpec, ChordStep, ChordType, Key, Note, PitchClass};
 
 /// Largest number of voices.
 pub const MAX_VOICES: usize = 8;
@@ -91,15 +91,16 @@ struct Prepared {
     pcs: Vec<PitchClass>,
 }
 
-fn prepare(key: Key, degree: usize, ty: ChordType, config: &PadConfig) -> Option<Prepared> {
+fn prepare(key: Key, spec: &ChordSpec, config: &PadConfig) -> Option<Prepared> {
     if !(1..=MAX_VOICES).contains(&config.voices) || config.lo > config.hi {
         return None;
     }
-    let pool = chord_pool(key, degree, ty)
+    let pool = spec
+        .pool(key)
         .into_iter()
         .filter(|n| (config.lo..=config.hi).contains(&n.midi()))
         .collect();
-    let pcs = chord_pitch_classes(key, degree, ty);
+    let pcs = spec.pitch_classes(key);
     Some(Prepared { pool, pcs })
 }
 
@@ -109,21 +110,33 @@ fn prepare(key: Key, degree: usize, ty: ChordType, config: &PadConfig) -> Option
 /// Without `config.chord_type` (Follow) the chord is a triad.
 pub fn render_pad(key: Key, degree: usize, config: &PadConfig) -> Option<Vec<Note>> {
     let ty = config.chord_type.unwrap_or(ChordType::Triad);
-    let prepared = prepare(key, degree, ty, config)?;
+    let prepared = prepare(key, &ChordSpec::scale(degree, ty), config)?;
     render_from(&prepared, config, config.position)
 }
 
-/// Renders a progression (one chord per step: `step.degree`, and the type `config.chord_type` or,
-/// when that is `None` (Follow), `step.chord_type`). `None` if any chord cannot be rendered, see [`render_pad`].
+/// Renders a diatonic progression, see [`render_pad_chords`] (each step is a `ChordBody::Scale` spec).
 pub fn render_pad_progression(
     key: Key,
     steps: &[ChordStep],
     config: &PadConfig,
 ) -> Option<Vec<Vec<Note>>> {
-    let mut out: Vec<Vec<Note>> = Vec::with_capacity(steps.len());
-    for step in steps {
-        let ty = config.chord_type.unwrap_or(step.chord_type);
-        let prepared = prepare(key, step.degree, ty, config)?;
+    let specs: Vec<ChordSpec> = steps.iter().map(|&s| ChordSpec::from(s)).collect();
+    render_pad_chords(key, &specs, config)
+}
+
+/// Renders a progression of chord specs (pool and pitch classes from [`ChordSpec::pool`] and
+/// [`ChordSpec::pitch_classes`]; the slash bass is not voiced). With `config.chord_type = Some(t)`
+/// every chord is re-voiced as `t` ([`ChordSpec::with_type`]); `None` (Follow) keeps each spec.
+/// `None` if any chord cannot be rendered, see [`render_pad`].
+pub fn render_pad_chords(
+    key: Key,
+    specs: &[ChordSpec],
+    config: &PadConfig,
+) -> Option<Vec<Vec<Note>>> {
+    let mut out: Vec<Vec<Note>> = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let spec = config.chord_type.map_or(*spec, |t| spec.with_type(t));
+        let prepared = prepare(key, &spec, config)?;
         let notes = match (config.lead, out.last()) {
             (Lead::Smooth, Some(prev)) => lead::smooth(&prepared, config, prev)?,
             _ => render_from(&prepared, config, config.position)?,
@@ -232,7 +245,9 @@ mod lead {
                                     position: w[1][0].midi(),
                                     ..config(ty, ty.offsets().len(), Voicing::Close, Lead::Smooth)
                                 };
-                                let p = prepare(key, steps[i + 1].degree, ty, &band).unwrap();
+                                let p =
+                                    prepare(key, &ChordSpec::scale(steps[i + 1].degree, ty), &band)
+                                        .unwrap();
                                 let got = smooth(&p, &band, &w[0]).unwrap();
                                 total[n] += 1;
                                 if got == w[1] {
@@ -409,7 +424,7 @@ mod lead {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{generate_progression, Scale};
+    use crate::{chord_pitch_classes, chord_pool, generate_progression, ChordKind, Scale};
 
     fn f_major() -> Key {
         Key::new(PitchClass::new(5), Scale::Major)
@@ -711,5 +726,116 @@ mod tests {
             ..follow
         };
         assert_eq!(render_pad(key, 4, &follow), render_pad(key, 4, &triad));
+    }
+
+    #[test]
+    fn scale_specs_prepare_exactly_like_chord_pool() {
+        let c = PadConfig {
+            lo: 30,
+            hi: 100,
+            ..PadConfig::default()
+        };
+        for scale in Scale::ALL {
+            for key in Key::all_roots(scale) {
+                for degree in 0..7 {
+                    for ty in ChordType::ALL {
+                        let p = prepare(key, &ChordSpec::scale(degree, ty), &c).unwrap();
+                        let pool: Vec<Note> = chord_pool(key, degree, ty)
+                            .into_iter()
+                            .filter(|n| (c.lo..=c.hi).contains(&n.midi()))
+                            .collect();
+                        assert_eq!(p.pool, pool);
+                        assert_eq!(p.pcs, chord_pitch_classes(key, degree, ty));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn forced_type_on_specs_matches_forced_type_on_steps() {
+        let key = f_major();
+        let steps = mixed_steps();
+        let specs: Vec<ChordSpec> = steps.iter().map(|&s| ChordSpec::from(s)).collect();
+        for ty in [None, Some(ChordType::Seventh), Some(ChordType::Sus2)] {
+            for lead in [Lead::Off, Lead::Smooth] {
+                let c = PadConfig {
+                    chord_type: ty,
+                    voices: 4,
+                    lead,
+                    ..PadConfig::default()
+                };
+                assert_eq!(
+                    render_pad_chords(key, &specs, &c),
+                    render_pad_progression(key, &steps, &c)
+                );
+            }
+        }
+    }
+
+    fn c_a7_dm_g() -> Vec<ChordSpec> {
+        vec![
+            ChordSpec::scale(0, ChordType::Triad),
+            ChordSpec::fixed(9, ChordKind::Dom7),
+            ChordSpec::scale(1, ChordType::Triad),
+            ChordSpec::scale(4, ChordType::Triad),
+        ]
+    }
+
+    #[test]
+    fn fixed_secondary_dominant_has_its_chromatic_third() {
+        let key = Key::new(PitchClass::C, Scale::Major);
+        for lead in [Lead::Off, Lead::Smooth] {
+            let c = PadConfig {
+                voices: 4,
+                lead,
+                ..PadConfig::default()
+            };
+            let chords = render_pad_chords(key, &c_a7_dm_g(), &c).unwrap();
+            let pcs: Vec<u8> = chords[1].iter().map(|n| n.pitch_class().value()).collect();
+            assert!(pcs.contains(&1), "{pcs:?}");
+            assert!(pcs.iter().all(|pc| [9, 1, 4, 7].contains(pc)));
+        }
+        let forced = PadConfig {
+            chord_type: Some(ChordType::Triad),
+            ..PadConfig::default()
+        };
+        let chords = render_pad_chords(key, &c_a7_dm_g(), &forced).unwrap();
+        let mut pcs: Vec<u8> = chords[1].iter().map(|n| n.pitch_class().value()).collect();
+        pcs.sort_unstable();
+        assert_eq!(pcs, [1, 4, 9]);
+    }
+
+    #[test]
+    fn smooth_voice_leading_through_fixed_chords_stays_within_an_octave() {
+        let kinds = [
+            ChordKind::Dom7,
+            ChordKind::Maj7,
+            ChordKind::Dim7,
+            ChordKind::Min7,
+        ];
+        for root in 0..12u8 {
+            for kind in kinds {
+                let key = Key::new(PitchClass::C, Scale::Major);
+                let specs = [
+                    ChordSpec::scale(0, ChordType::Seventh),
+                    ChordSpec::fixed(root, kind),
+                    ChordSpec::scale(4, ChordType::Seventh),
+                    ChordSpec::fixed(root, kind).with_bass(0),
+                ];
+                let c = PadConfig {
+                    voices: 4,
+                    lead: Lead::Smooth,
+                    ..PadConfig::default()
+                };
+                let chords = render_pad_chords(key, &specs, &c).unwrap();
+                for w in chords.windows(2) {
+                    assert_eq!(w[0].len(), w[1].len());
+                    for (a, b) in w[0].iter().zip(&w[1]) {
+                        assert!(a.midi().abs_diff(b.midi()) <= 12, "{w:?}");
+                    }
+                }
+            }
+        }
     }
 }

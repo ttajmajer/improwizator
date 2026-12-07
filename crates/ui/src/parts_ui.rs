@@ -13,7 +13,9 @@ use crate::panel_parts::{
 };
 use crate::widgets::{Btn, Gfx, KnobOut, LedPos, Ring};
 use impro_model::i18n::{self, Msg};
-use impro_model::logic::{ending_label, style_label, GenKnob, ENDINGS, STYLES};
+use impro_model::logic::{
+    ending_label, style_label, DecoSwitch, GenKnob, ENDINGS, SLIDER_MAX, STYLES,
+};
 use impro_model::logic_parts::{
     arp_pattern_label, arp_patterns, bass_notes_label, channel_text, inversion_label,
     next_inversion, note_name, port_text, rate_label, trigger_label, voicing_label, ArpParams,
@@ -30,6 +32,8 @@ struct Key<'a> {
     size: f32,
     led: f32,
     tip: &'a str,
+    /// MIDI learn target key.
+    learn: Option<&'static str>,
 }
 
 /// Lamp of an on/off key: it blinks while the change waits.
@@ -55,12 +59,17 @@ fn key_enabled(ui: &mut egui::Ui, g: &Gfx, k: Key, enabled: bool) -> bool {
         led_pos: LedPos::Top,
         enabled,
     };
-    g.button(ui, k.id, k.rect, &b)
-        .on_hover_text(k.tip)
+    g.button_k(ui, k.id, k.rect, &b, k.learn)
+        .on_hover_text(g.learn_tip(k.learn, k.tip))
         .clicked()
 }
 
-fn mute_key(ui: &mut egui::Ui, g: &Gfx, id: Id, rect: R, muted: bool) -> bool {
+fn mute_key(
+    ui: &mut egui::Ui,
+    g: &Gfx,
+    (id, rect, learn): (Id, R, &'static str),
+    muted: bool,
+) -> bool {
     let b = Btn {
         label: "MUTE",
         label_size: MUTE_LABEL_SIZE,
@@ -69,9 +78,19 @@ fn mute_key(ui: &mut egui::Ui, g: &Gfx, id: Id, rect: R, muted: bool) -> bool {
         led_pos: LedPos::Left,
         enabled: true,
     };
-    g.button(ui, id, rect, &b)
-        .on_hover_text(Msg::TipMute.t())
+    g.button_k(ui, id, rect, &b, Some(learn))
+        .on_hover_text(g.learn_tip(Some(learn), Msg::TipMute.t()))
         .clicked()
+}
+
+/// MIDI learn target of a CH stepper; PORT is configuration and stays unmappable.
+fn channel_key(part: PartId, field: RouteField) -> Option<&'static str> {
+    match (field, part) {
+        (RouteField::Port, _) => None,
+        (RouteField::Channel, PartId::Pad) => Some("pad.channel"),
+        (RouteField::Channel, PartId::Bass) => Some("bass.channel"),
+        (RouteField::Channel, PartId::Arp) => Some("arp.channel"),
+    }
 }
 
 /// One knob of a plate: ring, caption and the steps the user turned.
@@ -83,16 +102,19 @@ struct Knob<'a> {
     ring: Ring,
     px_per_step: f32,
     tip: &'a str,
+    /// MIDI learn target key.
+    learn: Option<&'static str>,
 }
 
 fn knob(ui: &mut egui::Ui, g: &Gfx, frame: &impl KnobPlate, k: Knob) -> KnobOut {
-    let out = g.knob(
+    let out = g.knob_k(
         ui,
         Id::unique(k.id),
         frame.knob_spot(k.index),
         &k.ring,
         k.px_per_step,
         k.tip,
+        k.learn,
     );
     let (name, chip) = frame.knob_caption_anchors(k.index);
     g.part_knob_caption(name, chip, k.name, &k.value);
@@ -127,8 +149,11 @@ impl Draw<'_> {
             g.step_value(row.label, row.value, name, &text);
             for (rect, label, delta) in [(row.minus, "-", -1), (row.plus, "+", 1)] {
                 let id = Id::unique(("route", part, id_name, delta));
-                if g.step_key(ui, id, rect, label, true)
-                    .on_hover_text(i18n::route_tip(i18n::lang(), name, label))
+                if g.step_key_k(ui, id, rect, label, true, channel_key(part, which))
+                    .on_hover_text(g.learn_tip(
+                        channel_key(part, which),
+                        &i18n::route_tip(i18n::lang(), name, label),
+                    ))
                     .clicked()
                 {
                     let stepped = self.setup.step_route(part, which, delta);
@@ -146,7 +171,12 @@ impl Draw<'_> {
         let default = PadParams::default();
         g.plate(f.plate);
         g.plate_title(f.title, "PAD");
-        if mute_key(ui, g, Id::unique("pad_mute"), f.mute, self.setup.pad.muted) {
+        if mute_key(
+            ui,
+            g,
+            (Id::unique("pad_mute"), f.mute, "pad.mute"),
+            self.setup.pad.muted,
+        ) {
             self.setup.pad.muted = !self.setup.pad.muted;
         }
 
@@ -163,6 +193,7 @@ impl Draw<'_> {
             &f,
             Knob {
                 id: "pad_voices",
+                learn: Some("pad.voices"),
                 index: 0,
                 name: Msg::Voices.t(),
                 value: pad.voices.to_string(),
@@ -188,6 +219,7 @@ impl Draw<'_> {
             &f,
             Knob {
                 id: "pad_position",
+                learn: Some("pad.position"),
                 index: 1,
                 name: Msg::Position.t(),
                 value: note_name(pad.position),
@@ -212,6 +244,7 @@ impl Draw<'_> {
             &f,
             Knob {
                 id: "pad_velocity",
+                learn: Some("pad.velocity"),
                 index: 2,
                 name: "VELOCITY",
                 value: pad.velocity.to_string(),
@@ -237,6 +270,7 @@ impl Draw<'_> {
             );
             let k = Key {
                 id: Id::unique(("pad_type", i)),
+                learn: Some("pad.chord_type"),
                 rect: plate.types[i],
                 label: short_chord_type_label(ty),
                 size: ROW_LABEL_SIZE,
@@ -260,6 +294,7 @@ impl Draw<'_> {
             );
             let k = Key {
                 id: Id::unique(("pad_voicing", i)),
+                learn: Some("pad.spread"),
                 rect: plate.voicing[i],
                 label: voicing_label(v),
                 size: ROW_LABEL_SIZE,
@@ -273,6 +308,7 @@ impl Draw<'_> {
         let smooth = self.setup.pad.lead == Lead::Smooth;
         let k = Key {
             id: Id::unique("pad_lead"),
+            learn: Some("pad.smooth"),
             rect: plate.lead,
             label: Msg::Smooth.t(),
             size: ROW_LABEL_SIZE,
@@ -286,6 +322,7 @@ impl Draw<'_> {
         let label = inversion_label(inversion);
         let k = Key {
             id: Id::unique("pad_inversion"),
+            learn: Some("pad.inversion"),
             rect: plate.inversion,
             label: &label,
             size: ROW_LABEL_SIZE,
@@ -304,6 +341,7 @@ impl Draw<'_> {
             );
             let k = Key {
                 id: Id::unique(("pad_rhythm", i)),
+                learn: Some("pad.rhythm"),
                 rect: plate.rhythms[i],
                 label: r.label(),
                 size: RHYTHM_LABEL_SIZE,
@@ -327,8 +365,7 @@ impl Draw<'_> {
         if mute_key(
             ui,
             g,
-            Id::unique("bass_mute"),
-            f.mute,
+            (Id::unique("bass_mute"), f.mute, "bass.mute"),
             self.setup.bass.muted,
         ) {
             self.setup.bass.muted = !self.setup.bass.muted;
@@ -347,6 +384,7 @@ impl Draw<'_> {
             &f,
             Knob {
                 id: "bass_octave",
+                learn: Some("bass.octave"),
                 index: 0,
                 name: Msg::Octave.t(),
                 value: format!("{} {}", Msg::OctAbbrev.t(), bass.octave),
@@ -371,6 +409,7 @@ impl Draw<'_> {
             &f,
             Knob {
                 id: "bass_gate",
+                learn: Some("bass.gate"),
                 index: 1,
                 name: "GATE",
                 value: format!("{}%", bass.gate_permille / 10),
@@ -395,6 +434,7 @@ impl Draw<'_> {
             &f,
             Knob {
                 id: "bass_velocity",
+                learn: Some("bass.velocity"),
                 index: 2,
                 name: "VELOCITY",
                 value: bass.velocity.to_string(),
@@ -422,6 +462,7 @@ impl Draw<'_> {
             );
             let k = Key {
                 id: Id::unique(("bass_trigger", i)),
+                learn: Some("bass.root"),
                 rect: plate.triggers[i],
                 label: trigger_label(t),
                 size: ROW_LABEL_SIZE,
@@ -435,6 +476,7 @@ impl Draw<'_> {
         let accent = self.setup.bass.accent;
         let k = Key {
             id: Id::unique("bass_accent"),
+            learn: Some("bass.accent"),
             rect: plate.accent,
             label: Msg::Accent.t(),
             size: ROW_LABEL_SIZE,
@@ -453,6 +495,7 @@ impl Draw<'_> {
             );
             let k = Key {
                 id: Id::unique(("bass_notes", i)),
+                learn: Some("bass.notes"),
                 rect: plate.notes[i],
                 label: bass_notes_label(n),
                 size: ROW_LABEL_SIZE,
@@ -472,6 +515,7 @@ impl Draw<'_> {
             );
             let k = Key {
                 id: Id::unique(("bass_rhythm", i)),
+                learn: Some("bass.rhythm"),
                 rect: plate.rhythms[i],
                 label: r.label(),
                 size: RHYTHM_LABEL_SIZE,
@@ -494,7 +538,12 @@ impl Draw<'_> {
         let default = ArpParams::default();
         g.plate(f.plate);
         g.plate_title(f.title, "ARP");
-        if mute_key(ui, g, Id::unique("arp_mute"), f.mute, self.setup.arp.muted) {
+        if mute_key(
+            ui,
+            g,
+            (Id::unique("arp_mute"), f.mute, "arp.mute"),
+            self.setup.arp.muted,
+        ) {
             self.setup.arp.muted = !self.setup.arp.muted;
         }
 
@@ -511,6 +560,7 @@ impl Draw<'_> {
             &f,
             Knob {
                 id: "arp_octaves",
+                learn: Some("arp.octaves"),
                 index: 0,
                 name: Msg::Octaves.t(),
                 value: format!("{} {}", arp.octaves, Msg::OctAbbrev.t()),
@@ -540,6 +590,7 @@ impl Draw<'_> {
             &f,
             Knob {
                 id: "arp_ratchet",
+                learn: Some("arp.ratchet"),
                 index: 1,
                 name: "RATCHET",
                 value: format!("x{}", arp.ratchet),
@@ -564,6 +615,7 @@ impl Draw<'_> {
             &f,
             Knob {
                 id: "arp_gate",
+                learn: Some("arp.gate"),
                 index: 2,
                 name: "GATE",
                 value: format!("{}%", arp.gate_permille / 10),
@@ -588,6 +640,7 @@ impl Draw<'_> {
             &f,
             Knob {
                 id: "arp_velocity",
+                learn: Some("arp.velocity"),
                 index: 3,
                 name: "VELOCITY",
                 value: arp.velocity.to_string(),
@@ -612,6 +665,7 @@ impl Draw<'_> {
             );
             let k = Key {
                 id: Id::unique(("arp_pattern", i)),
+                learn: Some("arp.pattern"),
                 rect: plate.patterns[i],
                 label: arp_pattern_label(p),
                 size: ROW_LABEL_SIZE,
@@ -631,6 +685,7 @@ impl Draw<'_> {
             );
             let k = Key {
                 id: Id::unique(("arp_rate", i)),
+                learn: Some("arp.rate"),
                 rect: plate.rhythms[i],
                 label: rate_label(rate),
                 size: RHYTHM_LABEL_SIZE,
@@ -644,6 +699,7 @@ impl Draw<'_> {
         let accent = self.setup.arp.accent;
         let k = Key {
             id: Id::unique("arp_accent"),
+            learn: Some("arp.accent"),
             rect: plate.accent,
             label: Msg::Accent.t(),
             size: ROW_LABEL_SIZE,
@@ -656,6 +712,7 @@ impl Draw<'_> {
         let free = self.setup.arp.restart == ArpRestart::Free;
         let k = Key {
             id: Id::unique("arp_restart"),
+            learn: Some("arp.continuous"),
             rect: plate.restart,
             label: Msg::Continuous.t(),
             size: ROW_LABEL_SIZE,
@@ -668,6 +725,19 @@ impl Draw<'_> {
             } else {
                 ArpRestart::Free
             };
+        }
+        let rnd = self.setup.arp.rnd_dir;
+        let k = Key {
+            id: Id::unique("arp_rnd_dir"),
+            learn: Some("arp.rnd_dir"),
+            rect: plate.rnd_dir,
+            label: Msg::RndDir.t(),
+            size: ROW_LABEL_SIZE,
+            led: toggle_led(g, rnd, pend.arp.rnd_dir),
+            tip: Msg::TipRndDir.t(),
+        };
+        if key(ui, g, k) {
+            self.setup.arp.rnd_dir = !rnd;
         }
     }
 }
@@ -712,9 +782,15 @@ impl Draw<'_> {
             led_pos: LedPos::Left,
             enabled: true,
         };
-        if g.button(ui, Id::unique("gen_follow"), plate.follow, &b)
-            .on_hover_text(Msg::TipFollow.t())
-            .clicked()
+        if g.button_k(
+            ui,
+            Id::unique("gen_follow"),
+            plate.follow,
+            &b,
+            Some("pad.follow"),
+        )
+        .on_hover_text(g.learn_tip(Some("pad.follow"), Msg::TipFollow.t()))
+        .clicked()
         {
             self.setup.pad.follow = !follow;
         }
@@ -730,6 +806,7 @@ impl Draw<'_> {
             let label = style_label(style).to_uppercase();
             let k = Key {
                 id: Id::unique(("gen_style", i)),
+                learn: Some("style"),
                 rect: plate.styles[i],
                 label: &label,
                 size: ROW_LABEL_SIZE,
@@ -763,6 +840,7 @@ impl Draw<'_> {
                 &plate,
                 Knob {
                     id: ["gen_complexity", "gen_tension", "gen_phrase"][i],
+                    learn: Some(["complexity", "tension", "phrase"][i]),
                     index: i,
                     name: which.name(),
                     value: which.value_text(params.generator_value(which)),
@@ -794,6 +872,7 @@ impl Draw<'_> {
             let label = ending_label(ending).to_uppercase();
             let k = Key {
                 id: Id::unique(("gen_ending", i)),
+                learn: Some("ending"),
                 rect: plate.endings[i],
                 label: &label,
                 size: ROW_LABEL_SIZE,
@@ -807,6 +886,96 @@ impl Draw<'_> {
         let steps = wheel_over_row(ui, g, Id::unique("gen_ending_wheel"), &plate.endings);
         if steps != 0 {
             self.setup.params.step_ending(steps);
+        }
+
+        g.caption(plate.decor_caption, Msg::DecoTitle.t());
+        let items = [
+            (
+                DecoSwitch::SecDom,
+                "deco.secdom",
+                pend.deco.secdom,
+                Msg::DecoSecDom,
+                Msg::TipDecoSecDom,
+            ),
+            (
+                DecoSwitch::Borrow,
+                "deco.borrow",
+                pend.deco.borrow,
+                Msg::DecoBorrow,
+                Msg::TipDecoBorrow,
+            ),
+            (
+                DecoSwitch::Tritone,
+                "deco.tritone",
+                pend.deco.tritone,
+                Msg::DecoTritone,
+                Msg::TipDecoTritone,
+            ),
+            (
+                DecoSwitch::Slash,
+                "deco.slash",
+                pend.deco.slash,
+                Msg::DecoSlash,
+                Msg::TipDecoSlash,
+            ),
+            (
+                DecoSwitch::Pedal,
+                "deco.pedal",
+                pend.deco.pedal,
+                Msg::DecoPedal,
+                Msg::TipDecoPedal,
+            ),
+        ];
+        for (i, (switch, key, waiting, label, tip)) in items.into_iter().enumerate() {
+            let on = self.setup.params.deco_switch(switch);
+            let b = Btn {
+                label: label.t(),
+                label_size: FOLLOW_LABEL_SIZE,
+                led: toggle_led(g, on, waiting),
+                led_color: g.pal.amber,
+                led_pos: LedPos::Left,
+                enabled: true,
+            };
+            if g.button_k(
+                ui,
+                Id::unique(("decor_switch", i)),
+                plate.decor[i],
+                &b,
+                Some(key),
+            )
+            .on_hover_text(g.learn_tip(Some(key), tip.t()))
+            .clicked()
+            {
+                self.setup.params.toggle_deco(switch);
+            }
+        }
+
+        let amount = self.setup.params.clamped_deco().amount;
+        let shown = match self.active {
+            Some(a) if pend.deco.amount && !Self::show_new(g, pend) => {
+                a.params.clamped_deco().amount
+            }
+            _ => amount,
+        };
+        let out = knob(
+            ui,
+            g,
+            &plate,
+            Knob {
+                id: "decor_amount",
+                learn: Some("deco.amount"),
+                index: 3,
+                name: Msg::DecoAmount.t(),
+                value: format!("{amount}/{SLIDER_MAX}"),
+                ring: Ring::Range(norm(f64::from(shown), 0.0, f64::from(SLIDER_MAX))),
+                px_per_step: 12.0,
+                tip: Msg::TipDecoAmount.t(),
+            },
+        );
+        if out.reset {
+            self.setup.params.reset_deco_amount();
+        } else if out.steps != 0 {
+            self.setup.params.turn_deco_amount(out.steps);
         }
     }
 }

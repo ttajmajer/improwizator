@@ -1,7 +1,9 @@
 //! Engine tests of the Arp part on the virtual clock, 120 BPM (a bar is
 //! exactly 2 s), tolerance 0: every time is compared as whole nanoseconds against the grid formula.
 
-use impro_core::{ArpConfig, ArpPattern, ArpRestart, PadConfig};
+use impro_core::{
+    next_direction, ArpConfig, ArpPattern, ArpRestart, PadConfig, PATTERN_1324, RND_DIRECTIONS,
+};
 
 use crate::clock::VirtualClock;
 use crate::engine::{bar_duration, Action, ApplyAt, Cmd, Config, Engine, Timed};
@@ -593,4 +595,147 @@ fn pad_and_bass_without_an_arp_follow_the_grid_formula_exactly() {
         .map(|(at, _, _, action)| Timed { at: t(at), action })
         .collect();
     assert_eq!(actual, expected);
+}
+
+fn rnd_arp(pattern: ArpPattern) -> PartSpec {
+    let config = ArpConfig {
+        pattern,
+        octaves: 2,
+        rnd_dir: true,
+        ..ArpConfig::default()
+    };
+    arp_with(config, steps(Rate::Sixteenth, 500))
+}
+
+/// Directions (indices into `RND_DIRECTIONS`) of chords `0..n` after a start: the chosen
+/// pattern first, then a draw at every chord change.
+fn directions(spec: &PartSpec, degrees: &[usize], n: u64) -> Vec<Option<u8>> {
+    let PartNotes::Arp(config) = spec.notes else {
+        unreachable!()
+    };
+    let (_, seed) = spec.render_directions(&prog(degrees)).unwrap();
+    let base = RND_DIRECTIONS
+        .iter()
+        .position(|&p| p == config.pattern)
+        .map(|d| d as u8);
+    let mut dirs = vec![None];
+    for ordinal in 1..n {
+        let prev = dirs.last().copied().flatten().or(base);
+        dirs.push(Some(next_direction(seed, ordinal, prev)));
+    }
+    dirs
+}
+
+/// The cycle chord `index` plays in direction `dir` (`None` = the chosen pattern).
+fn dir_cycle(spec: &PartSpec, degrees: &[usize], index: usize, dir: Option<u8>) -> Vec<u8> {
+    let PartNotes::Arp(config) = spec.notes else {
+        unreachable!()
+    };
+    let pattern = dir.map_or(config.pattern, |d| RND_DIRECTIONS[usize::from(d)]);
+    cycle(
+        ArpConfig {
+            pattern,
+            rnd_dir: false,
+            ..config
+        },
+        degrees,
+        index,
+    )
+}
+
+#[test]
+fn random_direction_draws_a_new_direction_at_every_chord_change() {
+    let degrees = [0, 3, 4, 5];
+    for pattern in [ArpPattern::Up, ArpPattern::UpDown, ArpPattern::Random] {
+        let spec = rnd_arp(pattern);
+        let (mut e, clock) = engine();
+        let mut ev = e.handle(t(0), start(vec![spec], &degrees, ChordBars::One));
+        ev.extend(run_until(&mut e, &clock, 24 * BAR - 1));
+        let dirs = directions(&spec, &degrees, 24);
+        assert_eq!(dirs[0], None, "the first chord plays the chosen pattern");
+        for pair in dirs[1..].windows(2) {
+            assert_ne!(pair[0], pair[1], "{pattern:?}: the same direction twice");
+        }
+        let mut changed = false;
+        for (bar, &dir) in dirs.iter().enumerate() {
+            let index = bar % degrees.len();
+            let expected = bar_notes(&dir_cycle(&spec, &degrees, index, dir), 0);
+            assert_eq!(arp_bar(&ev, bar as u64), expected, "{pattern:?} bar {bar}");
+            changed |= expected != bar_notes(&dir_cycle(&spec, &degrees, index, None), 0);
+        }
+        assert!(
+            changed,
+            "{pattern:?}: the direction never changed the notes"
+        );
+        assert_ordered(&ev);
+        assert_balanced(&ev);
+    }
+}
+
+#[test]
+fn random_direction_holds_for_the_whole_chord_and_restarts_with_start() {
+    let degrees = [0];
+    let spec = rnd_arp(ArpPattern::Down);
+    let (mut e, clock) = engine();
+    let mut ev = e.handle(t(0), start(vec![spec], &degrees, ChordBars::Two));
+    ev.extend(run_until(&mut e, &clock, 12 * BAR - 1));
+    // a progression of one chord still changes direction at every chord (every 2 bars)
+    let dirs = directions(&spec, &degrees, 6);
+    for bar in 0..12u64 {
+        let dir = dirs[bar as usize / 2];
+        let cycle = dir_cycle(&spec, &degrees, 0, dir);
+        let first = (bar as usize % 2) * 16;
+        assert_eq!(arp_bar(&ev, bar), bar_notes(&cycle, first), "bar {bar}");
+    }
+    assert_balanced(&ev);
+    // a new start plays the chosen pattern again and draws the same directions
+    let mut again = e.handle(t(12 * BAR), start(vec![spec], &degrees, ChordBars::Two));
+    again.extend(run_until(&mut e, &clock, 24 * BAR - 1));
+    let shifted: Vec<Timed> = again
+        .iter()
+        .map(|e| Timed {
+            at: e.at - t(12 * BAR),
+            ..*e
+        })
+        .collect();
+    for bar in 0..12 {
+        assert_eq!(arp_bar(&shifted, bar), arp_bar(&ev, bar), "bar {bar}");
+    }
+}
+
+#[test]
+fn random_direction_is_deterministic() {
+    let parts = vec![
+        pad(steps(Rate::Bar, 900)),
+        rnd_arp(ArpPattern::custom(&PATTERN_1324)),
+    ];
+    let run = || {
+        let (mut e, clock) = engine();
+        let mut ev = e.handle(t(0), start(parts.clone(), &[0, 3, 4], ChordBars::One));
+        ev.extend(run_until(&mut e, &clock, 16 * BAR - 1));
+        ev
+    };
+    assert_eq!(run(), run());
+}
+
+#[test]
+fn without_random_direction_every_chord_plays_the_chosen_pattern() {
+    let degrees = [0, 3, 4, 5];
+    let config = ArpConfig {
+        pattern: ArpPattern::UpDown,
+        octaves: 2,
+        ..ArpConfig::default()
+    };
+    let spec = arp_with(config, steps(Rate::Sixteenth, 500));
+    assert!(spec.render_directions(&prog(&degrees)).is_none());
+    let (mut e, clock) = engine();
+    let mut ev = e.handle(t(0), start(vec![spec], &degrees, ChordBars::One));
+    ev.extend(run_until(&mut e, &clock, 12 * BAR - 1));
+    for bar in 0..12u64 {
+        let index = bar as usize % degrees.len();
+        assert_eq!(
+            arp_bar(&ev, bar),
+            bar_notes(&cycle(config, &degrees, index), 0)
+        );
+    }
 }

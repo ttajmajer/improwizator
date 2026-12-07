@@ -94,10 +94,12 @@ pub fn load() -> *const Descriptor {
     }
 }
 
+pub const ATOM_STRING: &str = "http://lv2plug.in/ns/ext/atom#String";
 pub const BUF_BYTES: usize = 4096;
 pub const CONTROL_BASE: u32 = 2;
 pub const TIME: &str = "http://lv2plug.in/ns/ext/time#";
 pub const STATE_KEY: &str = "urn:improwizator:state";
+pub const LEARN_KEY: &str = "urn:improwizator:learn";
 
 #[repr(C)]
 struct StateInterface {
@@ -163,9 +165,11 @@ pub struct Host {
     in_buf: Vec<u64>,
     pub out_buf: Vec<u64>,
     pub out_cap: u32,
+    midi_buf: Vec<u64>,
     controls: Vec<f32>,
     seq: u32,
     chunk: u32,
+    midi: u32,
 }
 
 #[derive(Debug, PartialEq)]
@@ -207,16 +211,25 @@ impl Host {
             in_buf: vec![0; BUF_BYTES / 8],
             out_buf: vec![0; BUF_BYTES / 8],
             out_cap: (BUF_BYTES - 8) as u32,
+            midi_buf: vec![0; BUF_BYTES / 8],
             controls: PARAMS.iter().map(|p| p.default as f32).collect(),
             seq: 0,
             chunk: 0,
+            midi: 0,
         };
         h.seq = h.urid("http://lv2plug.in/ns/ext/atom#Sequence");
         h.chunk = h.urid("http://lv2plug.in/ns/ext/atom#Chunk");
+        h.midi = h.urid("http://lv2plug.in/ns/ext/midi#MidiEvent");
         h.set_input(&[]);
+        h.set_midi(&[]);
         unsafe {
             ((*desc).connect_port)(inst, 0, h.in_buf.as_mut_ptr() as *mut c_void);
             ((*desc).connect_port)(inst, 1, h.out_buf.as_mut_ptr() as *mut c_void);
+            ((*desc).connect_port)(
+                inst,
+                CONTROL_BASE + PARAMS.len() as u32,
+                h.midi_buf.as_mut_ptr() as *mut c_void,
+            );
             for i in 0..PARAMS.len() {
                 ((*desc).connect_port)(
                     inst,
@@ -290,6 +303,25 @@ impl Host {
         bytes[40..40 + props.len()].copy_from_slice(&props);
     }
 
+    /// The `midi_in` sequence for the next `run` only: events at frame 0, in order.
+    pub fn set_midi(&mut self, messages: &[&[u8]]) {
+        let (seq, midi) = (self.seq, self.midi);
+        let bytes = unsafe {
+            std::slice::from_raw_parts_mut(self.midi_buf.as_mut_ptr() as *mut u8, BUF_BYTES)
+        };
+        let mut off = 16;
+        for m in messages {
+            bytes[off..off + 8].copy_from_slice(&0i64.to_ne_bytes());
+            bytes[off + 8..off + 12].copy_from_slice(&(m.len() as u32).to_ne_bytes());
+            bytes[off + 12..off + 16].copy_from_slice(&midi.to_ne_bytes());
+            bytes[off + 16..off + 16 + m.len()].copy_from_slice(m);
+            off += 16 + m.len().div_ceil(8) * 8;
+        }
+        bytes[0..4].copy_from_slice(&((off - 8) as u32).to_ne_bytes());
+        bytes[4..8].copy_from_slice(&seq.to_ne_bytes());
+        bytes[8..16].fill(0);
+    }
+
     /// Host transport message without a position: rolling (`speed` 1) or stopped (`speed` 0).
     pub fn transport(&mut self, speed: f32, bpm: f32) {
         self.set_input(&[
@@ -327,6 +359,7 @@ impl Host {
         unsafe { ((*self.desc).run)(self.inst, frames) };
         let seq = self.seq;
         self.write_u32s(true, 0, &[8, seq, 0, 0]);
+        self.set_midi(&[]);
     }
 
     pub fn read_output(&mut self) -> Vec<Ev> {
@@ -412,6 +445,16 @@ impl Host {
         assert_eq!(*flags, 1 | 2, "IS_POD | IS_PORTABLE");
         assert_eq!(bytes.last(), Some(&0), "NUL-terminated");
         PluginState::from_bytes(&bytes[..bytes.len() - 1]).unwrap()
+    }
+
+    /// A store with the default state blob and the learn property `learn` (`LearnConfig` text).
+    pub fn learn_store(&mut self, learn: &str) -> Store {
+        let mut store = self.blob_store(&PluginState::default().to_bytes(), ATOM_STRING);
+        let mut bytes = learn.as_bytes().to_vec();
+        bytes.push(0);
+        let (key, ty) = (self.urid(LEARN_KEY), self.urid(ATOM_STRING));
+        store.insert(key, (bytes, ty, 3));
+        store
     }
 
     pub fn blob_store(&mut self, blob: &[u8], ty_uri: &str) -> Store {

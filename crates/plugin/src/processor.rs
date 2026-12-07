@@ -43,7 +43,10 @@
 //! playing and sends it as a replacement (next bar in the "From bar" accept mode, next sequence
 //! otherwise). A (re)start takes the mailbox plan or a spare copy; when none is there yet, the
 //! start moves to a later bar boundary ([`Processor::waiting_for_plan`]). Mute, velocity, gate
-//! and channel are read from atomics and sent as engine commands at once. Plans the engine lets
+//! and channel are read from atomics and sent as engine commands at once; so is the manual
+//! chord mode, also while stopped (every start begins with chord 0). A chord jump requested by
+//! the builder is sent as `QueueChord`/`NextChord` while playing in manual mode and taken by the
+//! engine at its next bar start; otherwise it is dropped. Plans the engine lets
 //! go of are passed back to the builder to be dropped.
 //!
 //! Nothing here allocates, frees or blocks.
@@ -56,8 +59,11 @@ use impro_engine::{
     RetiredPlan, Route, State, Timed, BEATS_PER_BAR, MAX_BPM, MIN_BPM,
 };
 
+use impro_model::logic::{jump_command, next_chord_command};
+
 use crate::handoff::{
-    slot, Shared, FLAG_REPLACEMENT_QUEUED, FLAG_TIME_SIG_WARNING, FLAG_WAITING_FOR_PLAN,
+    slot, Shared, FLAG_BRIDGE, FLAG_LANDING, FLAG_MANUAL, FLAG_REPLACEMENT_QUEUED,
+    FLAG_TIME_SIG_WARNING, FLAG_WAITING_FOR_PLAN,
 };
 use crate::host::{Block, MidiEvent, Transport};
 
@@ -259,6 +265,7 @@ struct LiveSent {
     velocity: [u8; 3],
     channel: [u8; 3],
     gate: [u16; 3],
+    manual: bool,
 }
 
 /// Real-time half of the plugin core; see the module documentation. Created by
@@ -280,6 +287,12 @@ pub struct Processor {
     waiting_for_plan: bool,
     /// A retired plan that did not fit the garbage ring yet.
     stash: Option<RetiredPlan>,
+    /// Sequence number of the last jump request handled.
+    jump_seen: u64,
+    /// Generation of the plan the engine plays (see [`Shared::gens`]); 0: none.
+    active_gen: u64,
+    /// Generation of the replacement sent to the engine and not taken in yet; 0: none.
+    queued_gen: u64,
 }
 
 impl Processor {
@@ -306,6 +319,9 @@ impl Processor {
             warning: false,
             waiting_for_plan: false,
             stash: None,
+            jump_seen: 0,
+            active_gen: 0,
+            queued_gen: 0,
         }
     }
 
@@ -328,10 +344,12 @@ impl Processor {
             self.poll(now, emit);
             self.mirror.advance(now);
             self.follow_transport(block.transport, now, frames, emit);
+            self.send_manual(now, emit);
             if self.run == Run::Running {
                 self.take_replacement(now, emit);
                 self.send_live(now, false, emit);
             }
+            self.take_jump(now, emit);
             self.start_if_due(end, emit);
             if self.run == Run::Running {
                 if let Some(cutoff) = self.out.clock.cutoff(end) {
@@ -530,6 +548,9 @@ impl Processor {
             return;
         };
         self.waiting_for_plan = false;
+        // spares are copies of the newest plan, so a start plays its generation
+        self.active_gen = self.shared.latest_gen();
+        self.queued_gen = 0;
         let now = self.out.clock.ns(at.max(self.out.block_start));
         self.cmd(now, Cmd::SetBpm(tempo), emit);
         self.bpm = tempo;
@@ -542,6 +563,7 @@ impl Processor {
     fn stop(&mut self, now: u64, emit: &mut impl FnMut(MidiEvent)) {
         self.cmd(now, Cmd::Stop, emit);
         self.run = Run::Idle;
+        self.queued_gen = 0;
         self.mirror = BarMirror::default();
     }
 
@@ -560,9 +582,37 @@ impl Processor {
         } else {
             ApplyAt::NextSequence
         };
+        self.queued_gen = self.shared.latest_gen();
         self.cmd(now, Cmd::ReplacePlan { plan, when }, emit);
         // the new plan carries the settings of its build; the atomics may be newer
         self.send_live(now, true, emit);
+    }
+
+    /// The manual chord mode, kept in the engine also while stopped.
+    fn send_manual(&mut self, now: u64, emit: &mut impl FnMut(MidiEvent)) {
+        let manual = self.shared.live(slot::MANUAL) >= 0.5;
+        if manual != self.sent.manual {
+            self.cmd(now, Cmd::SetManual(manual), emit);
+            self.sent.manual = manual;
+        }
+    }
+
+    /// Sends a new jump request to the engine; dropped unless playing in manual mode.
+    fn take_jump(&mut self, now: u64, emit: &mut impl FnMut(MidiEvent)) {
+        let (seq, target) = self.shared.jump();
+        if seq == self.jump_seen {
+            return;
+        }
+        self.jump_seen = seq;
+        let playing = self.run == Run::Running;
+        let cmd = match target {
+            // the engine checks the index against its progression
+            Some(i) => jump_command(self.sent.manual, playing, usize::from(i), usize::MAX),
+            None => next_chord_command(self.sent.manual, playing),
+        };
+        if let Some(cmd) = cmd {
+            self.cmd(now, cmd, emit);
+        }
     }
 
     /// Sends the live parameters that changed (all of them with `force`).
@@ -630,7 +680,26 @@ impl Processor {
         if state.pending_replace {
             flags |= FLAG_REPLACEMENT_QUEUED;
         }
+        if state.manual {
+            flags |= FLAG_MANUAL;
+        }
+        if let Some(b) = state.bridge {
+            flags |= FLAG_BRIDGE;
+            self.shared.set_bridge(b.index, b.len);
+        }
+        if state.landing {
+            flags |= FLAG_LANDING;
+        }
+        // a replacement sent earlier is no longer queued: taken in (or dropped by a stop)
+        if self.queued_gen != 0 && !state.pending_replace {
+            if self.run == Run::Running {
+                self.active_gen = self.queued_gen;
+            }
+            self.queued_gen = 0;
+        }
+        self.shared.set_gens(self.active_gen, self.queued_gen);
         self.shared.set_flags(flags);
+        self.shared.set_queued_chord(state.queued_chord);
         self.shared.set_position(state.bar, state.chord_index);
     }
 }

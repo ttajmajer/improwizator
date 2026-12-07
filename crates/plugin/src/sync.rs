@@ -187,6 +187,8 @@ impl ParamSync {
                 match action {
                     TriggerAction::RandomizeSeed => builder.randomize_seed(entropy()),
                     TriggerAction::Apply => builder.apply(),
+                    TriggerAction::NextChord => builder.request_jump(None),
+                    TriggerAction::Chord(n) => builder.request_jump(Some(n)),
                 }
             }
         }
@@ -297,6 +299,21 @@ mod tests {
         assert_eq!(source.seed(), drawn, "the new seed is published back");
         sync.tick(&mut builder, &source);
         assert_eq!(builder.state().setup.params.seed, drawn, "fires once");
+    }
+
+    #[test]
+    fn counted_chord_triggers_request_jumps() {
+        let source = AtomicParams::new(&PluginState::default());
+        let (mut builder, _processor) = PluginCore::new(source.snapshot());
+        let mut sync = ParamSync::new(&mut builder, &source);
+        source.fire(index("trigger.chord_3"));
+        sync.tick(&mut builder, &source);
+        assert_eq!(builder.jump_request(), (1, Some(2)));
+        source.fire(index("trigger.next_chord"));
+        sync.tick(&mut builder, &source);
+        assert_eq!(builder.jump_request(), (2, None));
+        sync.tick(&mut builder, &source);
+        assert_eq!(builder.jump_request().0, 2, "fires once");
     }
 
     /// Atomic parameters plus a UI seed request.

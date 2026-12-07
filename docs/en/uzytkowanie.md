@@ -129,7 +129,7 @@ does not separate the parts. A single instance: `RIG_N=1 scripts/test-rig.sh up`
 ![Panel](../img/panel.png)
 
 Layout: the HARMONY main screen in the middle, BASS above ARP on the left, PAD above the GENERATOR plate on the right.
-The window is about 1530x616 units and scales while keeping proportions; minimum 1020x416.
+The window is about 1530x660 units and scales while keeping proportions; minimum 1020x440.
 
 ### Mouse control
 
@@ -159,6 +159,18 @@ The window is about 1530x616 units and scales while keeping proportions; minimum
 - **START / STOP:** starts and stops (the button changes its label).
 - **APPLY (ZASTOSUJ):** active only in SEQ.+OK mode when changes are waiting (it blinks then).
 - **PANIC:** silences all sounding notes (section 6).
+- **MANUAL (RĘCZNIE):** manual mode key (below).
+- **NEXT > (DALEJ >):** jump to the next chord (manual mode only).
+
+#### Manual mode
+
+The MANUAL key takes effect at once (it is not subject to the apply modes and restarts nothing). When lit, the chord holds until you change it:
+
+- Clicking a progression pad (manual mode only; does nothing in AUTO) or NEXT > queues a jump. The jump happens at the start of the next bar.
+- The waiting pad blinks and the display shows `MANUAL → N` (N: chord number, 1-based). Another click before the bar changes the target.
+- Manual to auto: the progression continues from the chord after the held one.
+- Looping a held chord does not redraw the Arp direction (RND DIR).
+- Plugin: the same jumps are triggers `trigger.next_chord` (902) and `trigger.chord_1..8` (903-910). MIDI learn can be set on NEXT and on pads 1-8. After a host relocation (cursor jump, loop) the progression restarts from chord 1.
 
 ### BASS plate
 
@@ -180,6 +192,8 @@ The window is about 1530x616 units and scales while keeping proportions; minimum
 - **Patterns:** UP (default), DOWN, UP-DN, RANDOM, CHORD (order as in the chord; Polish label AKORD), 1-3-2-4 (fixed pattern).
 - **Step length:** 1/8, 1/16 (default), 1/8T, 1/16T. The Arp has no HOLD mode.
 - **ACCENT:** as in the bass (enabled by default).
+- **RND DIR (LOS. KIER.):** lit: on every chord change the direction is drawn from UP, DOWN, UP-DN, 1-3-2-4, never the same twice in a row.
+  The first chord after START plays the pattern chosen on the plate; looping a held chord (e.g. HOLD, manual mode) does not redraw. Off by default.
 - **CONTINUOUS (CIĄGŁY):** lit: the cycle runs across chord changes; off (default): the cycle restarts with every chord.
 - The Arp plays the progression's chords; the lower bound of the window is a fixed C4 (60), with no control.
 
@@ -203,6 +217,8 @@ The window is about 1530x616 units and scales while keeping proportions; minimum
 - **TENSION (NAPIĘCIE):** 0-10, default 5.
 - **PHRASE (FRAZA):** 2-8 bars, default 4.
 - **PHRASE ENDING (KONIEC FRAZY):** LOOP (default), AUTHENTIC (V-I), PLAGAL (IV-I), HALF CADENCE (on V).
+- **DENSITY (GĘSTOŚĆ):** 0-10, default 5; the plate's fourth knob (see chapter 5).
+- **HARMONY DECOR (DEKORACJE HARMONII):** a row of five switches with an LED: SEC.DOM, BORROW, TRITONE, PEDAL, SLASH (see chapter 5, "Harmony decorations").
 
 Mute, route and velocity take effect immediately, and so does GATE (Bass, Arp). Everything else is a structural change.
 
@@ -241,6 +257,48 @@ Details:
 - **Blinking:** a pending choice blinks, and the option currently playing stays lit. A knob that is pending toggles the display
   between the new and the playing value. The display shows `PENDING` (the change is in the engine) or `WAITING FOR APPLY`.
 
+### Key change: JUMP and BRIDGE
+
+The **CHANGE: JUMP / BRIDGE** switch next to the KEY buttons (default JUMP; parameter 118, MIDI learn key `key_change`).
+
+- **JUMP:** the old behaviour; the new progression enters at once according to the apply mode (section 4).
+- **BRIDGE:** a key or scale change first plays a 2-bar bridge (one chord per bar) chosen for the distance between the keys,
+  then the new progression. Its first chord is then always I (first pass only; afterwards the progression plays normally).
+  Bass plays the roots of the bridge chords even in KEY mode.
+
+Examples from C (chord names as on the pads):
+
+| Target | Bridge | Rule |
+|---|---|---|
+| C to Cm | Fm - G7 | same root, scale change |
+| C to Am | Dm - E7 | relative, cadence of the new key |
+| C to G | Am - D7 | neighbour on the circle of fifths |
+| C to F | Dm - C7 | neighbour on the circle of fifths |
+| C to Db | G#7sus4 - G#7 | semitone up |
+| C to D | Em7 - A7 | major second |
+| C to E | C/E - B7 | major third |
+| C to F# | G#m7 - C#7 | tritone |
+| modal scales | the scale's characteristic chord | e.g. C to C Dorian: F - Bb |
+
+A bridge always ends with the cadence of the new key (V7 for major and minor; for modal scales the characteristic chord: bVII, bII or II).
+
+**When it enters:**
+
+| Mode | Behaviour |
+|---|---|
+| BAR | bridge from the next bar |
+| SEQ. | bridge instead of the last 2 bars of the sequence (too late: after the sequence) |
+| SEQ.+OK | after APPLY, like SEQ. |
+| MANUAL | bridge from the next bar; during the bridge pads and NEXT are ignored, afterwards chord I is held |
+
+A second key change during a bridge makes a chain (another bridge to the new target). Immediate changes, STOP and START abort the bridge.
+
+**Display and pads:** a waiting bridge shows `BRIDGE → G`, a playing one `BRIDGE C→G 1/2`. Pads dim during the bridge, pad 1
+blinks with the label I and lights up on landing. **KEY LEDs** hint at related keys: close ones on the circle of fifths are
+brighter (up to 3 fifths), the parallel/relative key is green.
+
+**Plugins:** the bridge also plays in VST3, CLAP and LV2 (with host transport; after a relocation there is no bridge).
+
 ## 5. Progression generator
 
 The generator is pure and deterministic: **the same seed and the same settings (key, scale, BARS, style, sliders,
@@ -275,6 +333,35 @@ IMPRO_LANG=en|pl cargo run -p app --release                # UI language
 in the panel header switches it at runtime).
 The remaining `IMPRO_RT_PRIO` and `IMPRO_SYNC_BARS` are read only by tests and jitter measurements (`crates/midi/src/scheduler.rs`,
 `crates/midi/tests/sync_jitter.rs`); the app does not use them.
+
+### Harmony decorations
+
+The HARMONY DECOR row in the GENERATOR plate has five switches with an LED, and DENSITY is the plate's fourth knob (the full-width strip is gone). Decorations replace
+some chords of the finished progression with chords outside the scale, inversions and pedals. They never add or remove chords
+and never touch the first chord. Everything off (or DENSITY 0) gives a progression identical to one without decorations.
+Examples in C major for the progression C Am F G:
+
+- **SEC.DOM:** a secondary dominant before a major or minor chord that is not the tonic: V7/x replaces the previous chord
+  (before Am it plays E7; before Dm it plays A7). With COMPLEXITY 3 or more the whole ii-V/x may appear (e.g. Em7 A7 before Dm). Label "V7/ii · A7".
+- **BORROW:** a chord from the parallel key (major borrows from minor and vice versa) with the same function: in C major IV as iv (Fm),
+  ii as iiø7, V before the tonic as bVII (Bb, "backdoor"), vi as bVI (Ab), iii as bIII (Eb). In minor: v as V7, iv as IV.
+  It also adds the Picardy third (a minor key ending on a major chord) and the bVI-bVII-I run (Ab Bb C).
+- **TRITONE:** a dominant resolving down a fifth becomes the dominant a tritone away: G7 before C becomes Db7.
+  Label "SubV · Db7". It may also replace a secondary dominant.
+- **PEDAL:** 2-4 consecutive chords over a common bass: the tonic at the start (C, F/C, C) or the dominant before a cadence.
+  Label e.g. "V/ped · G/C". No chord of a pedal has a note a semitone above the bass.
+- **SLASH:** the third, fifth or seventh of a chord in the bass so that the bass moves by step (1-2 semitones) to the bass of the next chord:
+  C/E before F, A7/C# before Dm. Label "I/3 · C/E". Not applied to sus chords or pedal chords.
+- **DENSITY:** 0-10, default 5 (0 = no decorations). The cap on harmonic replacements (SEC.DOM, BORROW, TRITONE) is `ceil(BARS x DENSITY / 20)`:
+  with 8 chords DENSITY 5 allows 2 replacements, 10 allows 4. SLASH and PEDAL only change the bass and do not count against the cap.
+  The progression style changes the odds (MODAL adds dominants and SubV less often and borrows more).
+- **Pad labels:** the pad of a changed chord shows function and chord, e.g. "V7/ii · A7", "SubV · Db7", "I/3 · C/E", "V/ped · G/C".
+- **Apply mode:** changing a switch or DENSITY is a structural change: it waits according to the apply mode like a STYLE change (chapter 4),
+  and the control blinks until applied. The seed and settings still determine the progression uniquely.
+- **Bass limitation:** SLASH and PEDAL are audible only when the BASS plate plays the chord root (BASS: CHORD, parameter `Bass Root` = Chord).
+  In KEY mode the bass plays the key root and does not perform them (the pad label still shows the bass note).
+- **MIDI learn and plugins:** the switches and DENSITY have the keys `deco.secdom`, `deco.borrow`, `deco.tritone`, `deco.slash`, `deco.pedal`, `deco.amount`
+  and host parameters 111-116. Everything is off by default; an old project or plugin state without these fields loads with no decorations.
 
 ## 6. Note safety
 
@@ -326,8 +413,9 @@ pw-metadata -n settings 0 clock.force-quantum 0     # back to the default
 - Jitter without real-time priority: under CPU load the thread misses deadlines (on the order of 6 ms, max 8-14 ms; for the MIDI clock max 4-10 ms in the measurement under load). Possible solutions (rtkit, ALSA time
   queue) are planned. Through the PipeWire bridge the quantum is added.
 - MIDI clock: the engine is ready and measured, with no GUI support (no `improwizator-sync:sync` port, empty MIDI CLOCK strip).
-- Generator: only the Classic, Pop and Modal styles and chords from the scale. Borrowed chords, secondary dominants and the Jazz, Blues,
-  Ambient/Film styles are not implemented; the borrowed-chords slider is reserved and has the value 0.
+- Generator: the Classic, Pop and Modal styles; chords outside the scale come only from the HARMONY DECOR switches (chapter 5). The Jazz, Blues,
+  Ambient/Film styles are not implemented.
+- SLASH and PEDAL work only with the bass in CHORD mode (in KEY mode the bass does not play them).
   A chord every half bar is not either.
 - PANIC does not stop playback (the author's decision).
 - The Arp has no HOLD or position control; the Pad has no GATE control.
@@ -402,7 +490,7 @@ progression after reopening.
 
 ### Parameters
 
-All 44 parameters; all are automatable. Names are shown by the host as below. The ID never changes
+All 62 parameters; all are automatable. Names are shown by the host as below. The ID never changes
 between versions (it is stored in host projects); new parameters are only appended.
 "Per mille of a step" means that 1000 is a note as long as the step.
 
@@ -421,6 +509,14 @@ between versions (it is stored in host projects); new parameters are only append
 | 108 | Phrase Length (bars) | 2 to 8 | 4 |
 | 109 | Phrase Ending | Loop, Authentic, Plagal, Half | Loop |
 | 110 | Apply Changes | From bar, From sequence, From sequence + Apply | From sequence + Apply |
+| 111 | Secondary Dominants | Off, On | Off |
+| 112 | Borrowed Chords | Off, On | Off |
+| 113 | Tritone Substitution | Off, On | Off |
+| 114 | Slash Bass | Off, On | Off |
+| 115 | Pedal Bass | Off, On | Off |
+| 116 | Decoration Density | 0 to 10 | 5 |
+| 117 | Manual Chords | Off, On | Off |
+| 118 | Key Change | Jump, Bridge | Jump |
 
 **Pad (2xx)**
 
@@ -467,6 +563,7 @@ between versions (it is stored in host projects); new parameters are only append
 | 408 | Arp Accent | Off, On | On |
 | 409 | Arp Continuous | Off, On | Off |
 | 410 | Arp Ratchet | 1 to 4 | 1 |
+| 411 | Arp Random Direction | Off, On | Off |
 
 **Triggers (9xx)**
 
@@ -474,6 +571,8 @@ between versions (it is stored in host projects); new parameters are only append
 |---|---|---|---|
 | 900 | Randomize Seed | trigger | - |
 | 901 | Apply | trigger | - |
+| 902 | Next Chord (`trigger.next_chord`) | trigger | - |
+| 903-910 | Jump to Chord 1..8 (`trigger.chord_1..8`) | trigger | - |
 
 Notes:
 
@@ -489,7 +588,7 @@ Tested so far: **Ardour 9.8 (VST3)**: MIDI out on channels 1, 2 and 3, aligned t
 Notes Off itself. **Not verified:** Reaper, Bitwig, Carla; in Qtractor the plugin loads, but no MIDI was observed
 in a quick test. A checklist for your host:
 
-1. The plugin appears after a rescan and loads without errors; the generic panel shows 44 parameters.
+1. The plugin appears after a rescan and loads without errors; the generic panel shows 62 parameters.
 2. Playing: notes come out of the MIDI output (use a MIDI monitor or a synth) on channels 1, 2 and 3.
 3. The first chord starts exactly on a bar of the host, also when you start from the middle of a bar.
 4. Stop: notes stop at once and nothing hangs.
@@ -508,7 +607,67 @@ in a quick test. A checklist for your host:
 
 *VST is a registered trademark of Steinberg Media Technologies GmbH.*
 
-## 10. Developer commands
+## 10. MIDI learn
+
+MIDI learn lets a MIDI controller (a keyboard with knobs, pads) drive the panel. It works in the app and in the VST3/CLAP plugins;
+the LV2 plugin uses maps loaded from its state (no learning).
+
+### Learning
+
+1. **Right-click** a control. Menu: `MIDI LEARN`, `CLEAR MAPPING` (when mapped), `CANCEL` (when the control is armed).
+2. The control pulses amber and the panel screen shows `LEARN: ...`. Turn a knob or press a key on the controller:
+   the first message becomes the source. Only one control is armed at a time.
+3. A mapped control shows a dot (LED); the tooltip shows the source, e.g. `MIDI: CC 74, channel 1`.
+   Moving the knob on the controller moves the ring in the panel.
+
+Cancel with `CANCEL`, `Esc`, `MIDI LEARN` again on the same control, or by arming another one.
+
+| Control | Accepts |
+|---|---|
+| Knobs, choices (scale, key, chord type, etc.), numbers | **CC only** (0-127 is scaled to the parameter range; choices: `floor(cc * n / 128)`) |
+| Switches (Bool, e.g. MUTE, SMOOTH) | CC (>= 64 = on) or **Note On** (toggles) |
+| Buttons and triggers (APPLY, RANDOM SEED; in the app START/STOP, PANIC) | Note On, or CC (fires when crossing 64 upwards) |
+
+Note Off, pitch bend, Program Change, aftertouch and MIDI clock are ignored. Trying to learn a knob from a note gives a message
+(CC required).
+
+Mapping rules:
+- **One source = one target.** Learning a source already used by another control **moves** the mapping (with a message);
+  learning a control that already has a source replaces that source.
+- **Channel:** a mapping remembers the channel it was learned on. A global `OMNI` switch (off by default) accepts any channel.
+- **No soft takeover:** the value jumps to the controller knob position on first movement.
+
+### App
+
+- The MIDI input is by default the virtual ALSA-seq port `improwizator-in`. Connect a controller to it:
+  `aconnect -l` (list), `aconnect <controller>:0 improwizator-in:0`, or `pw-link` on PipeWire.
+- The `MIDI IN` link in the header opens a window: port choice (virtual or a chosen input port; if the port disappears the app falls back to the virtual one),
+  the `OMNI` switch and `CLEAR ALL` (removes all mappings). The `MIDI IN` indicator flashes on every message.
+- In the app you can also map START/STOP and PANIC (actions) and the TEMPO knob.
+- Maps, `OMNI` and the port choice are saved at once to `$XDG_CONFIG_HOME/improwizator/midi-learn.conf`
+  (without `XDG_CONFIG_HOME`: `~/.config/improwizator/midi-learn.conf`), independent of any session; they return after a restart.
+  Text format (`impro-learn v1`), one line per mapping: `map=cc:1:74=pad.velocity` (kind, channel 1-16 or `*`, number, parameter key).
+- **Apply modes:** a change from MIDI takes the same path as a mouse change (chapter 4). In BAR and SEQ. structural changes wait
+  for the bar or sequence boundary; in SEQ.+OK they wait for `APPLY`. Velocity, gate, mute and route take effect at once.
+- The `IMPRO_DEBUG_MIDI=1` variable prints the effect of every input message to stderr (diagnostics).
+
+### VST3 and CLAP plugins
+
+- Learning from the plugin editor, as in the app. Maps are part of the project state (field `midi-learn`); old projects without it get an empty map.
+- The plugin exposes **2080 hidden MIDI CC parameters** to the host (the `IMidiMapping` mechanism); the host needs them to pass CCs on.
+  They are not in the automation parameter list and can be ignored.
+- The TEMPO knob maps the `tempo_fallback` parameter ("Tempo (when host has none)"): it works only when the host gives no tempo. START/STOP and PANIC exist only in the app.
+- **Changes from MIDI are not reported to the host.** The plugin plays the new value, but the host's generic slider shows the old one and
+  Read automation may overwrite it. Saved state is correct.
+- **Changing the map does not mark the project as modified** (the host does not know): save the project manually after learning.
+- Limitation: the same CC or note number on two channels: only one mapping works.
+
+### LV2 plugin
+
+The `midi_in` port (MIDI atom input) accepts CC and Note On. LV2 has no editor, so there is no learning: maps load from state
+(property `urn:improwizator:learn`). A map from VST3 does not carry over automatically.
+
+## 11. Developer commands
 
 ```
 cargo build --release -p app

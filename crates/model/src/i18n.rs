@@ -116,10 +116,23 @@ messages! {
     BarsAbbrev => "BARS", "TAKT.";
     OctAbbrev => "OCT.", "OKT.";
     OctShort => "OCT", "OKT";
+    RndDir => "RND DIR", "LOS. KIER.";
     Play => "PLAY", "GRA";
     PendingStatus => "PENDING", "OCZEKUJE";
     WaitingForApply => "WAITING FOR APPLY", "CZEKA NA ZASTOSUJ";
     Stopped => "Stopped", "Zatrzymany";
+    KeyChange => "CHANGE", "ZMIANA";
+    KeyJump => "JUMP", "SKOK";
+    KeyBridge => "BRIDGE", "MOST";
+    BridgeStatus => "BRIDGE", "MOST";
+    TipKeyJump => "JUMP: a new key starts at once with its progression (when the accept mode lets it in)",
+        "SKOK: nowa tonacja wchodzi od razu ze swoją progresją (gdy wpuści ją tryb akceptacji)";
+    TipKeyBridge => "BRIDGE: two transition chords lead into a new key, which then starts on its I",
+        "MOST: dwa akordy przejściowe prowadzą do nowej tonacji, która zaczyna się od I";
+    TipKeyHint => "The brighter the key, the closer it is to the selected key (fewer accidentals change)",
+        "Im jaśniejszy klawisz, tym bliższa tonacja wybranej (mniej zmienionych znaków)";
+    TipKeyRelative => "Relative key: choose the scale too",
+        "Równoległa: wybierz też skalę";
 
     ModeBarLabel => "BAR", "TAKT";
     ModeSeqLabel => "SEQ.", "SEKW.";
@@ -171,7 +184,6 @@ messages! {
     ErrDuplicateRoute => "Two parts cannot share the same port and channel",
         "Dwie części nie mogą mieć tego samego portu i kanału";
     ErrBadRoute => "Invalid MIDI route", "Nieprawidłowa trasa MIDI";
-    ErrGenerate => "The generator produced no progression", "Generator nie dał progresji";
     ErrEngineStopped => "The MIDI thread has ended", "Wątek MIDI zakończył pracę";
     ErrRejected => "The engine rejected a command (route or parts)",
         "Silnik odrzucił polecenie (trasa lub części)";
@@ -186,6 +198,25 @@ messages! {
         "Takty: przeciągnij lub kółko; podwójne kliknięcie = 8";
     TipSeed => "Seed: drag or scroll; double-click = 1",
         "Ziarno: przeciągnij lub kółko; podwójne kliknięcie = 1";
+    LearnArm => "MIDI LEARN", "MIDI LEARN";
+    LearnClear => "CLEAR MAPPING", "USUŃ MAPOWANIE";
+    LearnCancel => "CANCEL", "ANULUJ";
+    MidiIn => "MIDI IN", "MIDI IN";
+    TipMidiIn => "Choose the MIDI input of the controller used for MIDI learn",
+        "Wybierz wejście MIDI kontrolera używanego do MIDI learn";
+    MidiInTitle => "MIDI input", "Wejście MIDI";
+    MidiInIntro => "Virtual: the app's own port improwizator-in, connected by hand (aconnect, pw-link, a patchbay). System port: the app connects to it itself.",
+        "Wirtualny: własny port aplikacji improwizator-in, łączony ręcznie (aconnect, pw-link, patchbay). Port systemowy: aplikacja łączy się z nim sama.";
+    MidiInVirtual => "Virtual port improwizator-in", "Wirtualny port improwizator-in";
+    MidiInOmni => "OMNI", "OMNI";
+    TipMidiInOmni => "On: the MIDI channel of a mapping is ignored",
+        "Włączone: kanał MIDI mapowania jest ignorowany";
+    MidiInClearAll => "CLEAR ALL", "USUŃ WSZYSTKO";
+    TipMidiInClearAll => "Remove every MIDI learn mapping",
+        "Usuń wszystkie mapowania MIDI learn";
+    LearnPrompt => "LEARN: MOVE A KNOB / PRESS A KEY", "LEARN: RUSZ POKRĘTŁEM / NACIŚNIJ KLAWISZ";
+    LearnNeedsCc => "This parameter needs a CC", "Ten parametr wymaga CC";
+    LearnMovedFrom => "Moved from", "Przeniesiono z";
     TipMute => "Mutes the part at once; the next notes return after clicking again",
         "Wycisza część od razu; kolejne nuty wracają po ponownym kliknięciu";
     TipVoices => "Number of chord voices: drag or scroll; double-click = 4",
@@ -231,8 +262,19 @@ messages! {
         "Kolejność nut: UP w górę, DOWN w dół, UP-DN góra i dół, RANDOM losowo, AKORD jak w akordzie, 1-3-2-4 stały wzór";
     TipArpRate => "Arpeggio step length: 1/8, 1/16 and triplets 1/8T, 1/16T",
         "Długość kroku arpeggio: 1/8, 1/16 i triole 1/8T, 1/16T";
+    TipRndDir => "On every chord change the arp draws a direction from UP, DOWN, UP-DN, 1-3-2-4, never the same twice in a row",
+        "Przy każdej zmianie akordu arp losuje kierunek spośród UP, DOWN, UP-DN, 1-3-2-4, bez powtórzeń";
     TipArpRestart => "Lit: the cycle runs through chord changes; unlit: the cycle restarts with every chord",
         "Świeci: cykl biegnie przez zmiany akordów; zgaszony: cykl startuje od początku z każdym akordem";
+    Manual => "MANUAL", "RĘCZNIE";
+    NextChord => "NEXT >", "DALEJ >";
+    ManualStatus => "MANUAL", "RĘCZNIE";
+    TipManual => "Lit: the chord holds until you jump (pads, NEXT); unlit: the progression runs by itself. Switching does not restart anything",
+        "Świeci: akord trwa, dopóki nie skoczysz (pady, DALEJ); zgaszony: progresja idzie sama. Przełączenie niczego nie restartuje";
+    TipNextChord => "Jump to the next chord at the next bar (manual mode only)",
+        "Skok do następnego akordu na początku następnego taktu (tylko tryb ręczny)";
+    TipPadJump => "Jump to this chord at the next bar (manual mode only)",
+        "Skok do tego akordu na początku następnego taktu (tylko tryb ręczny)";
     TipFollow => "Lit: the generator picks the Pad chord types. Unlit: all chords use the type from the PAD plate",
         "Świeci: typy akordów pada wybiera generator. Zgaszony: wszystkie akordy mają typ z płyty PAD";
     TipStyle => "Progression style: Classic is the old seeds, Pop I-V-vi-IV loops, Modal modal chords (a change waits like a seed change)",
@@ -245,6 +287,25 @@ messages! {
         "Długość frazy w taktach (2-8): przeciągnij lub kółko; podwójne kliknięcie = 4";
     TipEnding => "Progression ending: Loop (leads back to the start), Authentic V-I, Plagal IV-I, Half cadence on V",
         "Zakończenie progresji: Pętla (prowadzi do początku), Autentyczna V-I, Plagalna IV-I, Półkadencja na V";
+    DecoTitle => "HARMONY DECOR", "DEKORACJE HARMONII";
+    DecoSecDom => "SEC.DOM", "DOM.WT";
+    TipDecoSecDom => "Secondary dominant: a V7 or ii-V before the target chord",
+        "Dominanta wtórna: V7 lub ii-V przed akordem docelowym";
+    DecoBorrow => "BORROW", "POŻYCZ.";
+    TipDecoBorrow => "Borrowed chords from the parallel key (iv, bVII, bVI...)",
+        "Zapożyczenia: akordy z tonacji jednoimiennej (iv, bVII, bVI...)";
+    DecoTritone => "TRITONE", "TRYTON";
+    TipDecoTritone => "Tritone substitution: bII7 instead of V7",
+        "Podstawienie trytonowe: bII7 zamiast V7";
+    DecoSlash => "SLASH", "PRZEWR.";
+    TipDecoSlash => "Inversions: the bass steps toward the next chord; works with the bass in CHORD mode",
+        "Przewroty: bas krokiem do następnego akordu; działa przy basie w trybie CHORD";
+    DecoPedal => "PEDAL", "PEDAŁ";
+    TipDecoPedal => "A common bass under several chords (tonic or dominant); works with the bass in CHORD mode",
+        "Wspólny bas pod kilkoma akordami (tonika lub dominanta); działa przy basie w trybie CHORD";
+    DecoAmount => "DENSITY", "GĘSTOŚĆ";
+    TipDecoAmount => "How often to decorate: drag or scroll; 0 = never; double-click = 5",
+        "Jak często dekorować: przeciągnij lub kółko; 0 = wcale; podwójne kliknięcie = 5";
     TipLangToggle => "Interface language", "Język interfejsu";
 
     MidiPorts => "MIDI PORTS", "PORTY MIDI";
@@ -310,6 +371,38 @@ pub fn port_fallback(lang: Lang, outputs: &str) -> String {
     }
 }
 
+/// The saved MIDI learn file could not be read or written.
+pub fn learn_config_error(lang: Lang, error: &str) -> String {
+    match lang {
+        Lang::En => format!("MIDI learn file: {error}"),
+        Lang::Pl => format!("Plik MIDI learn: {error}"),
+    }
+}
+
+/// The chosen MIDI input port is missing, the virtual input is used.
+pub fn midi_in_fallback(lang: Lang, port: &str) -> String {
+    match lang {
+        Lang::En => format!("MIDI input not found, using the virtual one: {port}"),
+        Lang::Pl => format!("Brak wejścia MIDI, użyto wirtualnego: {port}"),
+    }
+}
+
+/// No MIDI input could be opened.
+pub fn no_midi_in(lang: Lang, error: &str) -> String {
+    match lang {
+        Lang::En => format!("No MIDI input: {error}"),
+        Lang::Pl => format!("Brak wejścia MIDI: {error}"),
+    }
+}
+
+/// Number of mappings shown in the MIDI input window.
+pub fn midi_in_mappings(lang: Lang, n: usize) -> String {
+    match lang {
+        Lang::En => format!("Mappings: {n}"),
+        Lang::Pl => format!("Mapowania: {n}"),
+    }
+}
+
 /// The system port list could not be read.
 pub fn ports_list_error(lang: Lang, error: &str) -> String {
     match lang {
@@ -320,11 +413,31 @@ pub fn ports_list_error(lang: Lang, error: &str) -> String {
 
 /// Status of the engine: `bar` is 1-based.
 pub fn engine_status(lang: Lang, playing: bool, bar: u64, bpm: f64) -> String {
-    match (lang, playing) {
+    status_text(lang, playing, bar, bpm, false, None)
+}
+
+/// Like [`engine_status`] with the manual mode: ` | MANUAL` and ` → N` (1-based) for a waiting jump.
+pub fn status_text(
+    lang: Lang,
+    playing: bool,
+    bar: u64,
+    bpm: f64,
+    manual: bool,
+    queued: Option<usize>,
+) -> String {
+    let mut text = match (lang, playing) {
         (Lang::En, true) => format!("Playing: bar {bar}, {bpm:.0} BPM"),
         (Lang::Pl, true) => format!("Gra: takt {bar}, {bpm:.0} BPM"),
         (_, false) => format!("{}, {bpm:.0} BPM", Msg::Stopped.text(lang)),
+    };
+    if manual {
+        text.push_str(" | ");
+        text.push_str(Msg::ManualStatus.text(lang));
+        if let (true, Some(q)) = (playing, queued) {
+            text.push_str(&format!(" → {}", q + 1));
+        }
     }
+    text
 }
 
 /// A message on the display; stored as data so that it follows the language switch.
@@ -340,6 +453,12 @@ pub enum Notice {
     TimeSignature,
     /// Plugin: the host plays but no plan was ready at the last bar boundary.
     WaitingForPlan,
+    /// App: the MIDI learn file could not be read or written.
+    LearnConfig(String),
+    /// App: the chosen MIDI input port is missing, the virtual input is used.
+    MidiInFallback(String),
+    /// App: no MIDI input could be opened.
+    NoMidiIn(String),
 }
 
 impl Notice {
@@ -353,6 +472,9 @@ impl Notice {
             Notice::Plan(e) => e.message(),
             Notice::TimeSignature => Msg::ErrTimeSignature.text(lang).to_string(),
             Notice::WaitingForPlan => Msg::ErrWaitingForPlan.text(lang).to_string(),
+            Notice::LearnConfig(e) => learn_config_error(lang, e),
+            Notice::MidiInFallback(port) => midi_in_fallback(lang, port),
+            Notice::NoMidiIn(e) => no_midi_in(lang, e),
         }
     }
 }
@@ -406,6 +528,10 @@ mod tests {
         let all = [
             no_output(Lang::En, "x"),
             port_fallback(Lang::En, "PAD"),
+            learn_config_error(Lang::En, "x"),
+            midi_in_fallback(Lang::En, "x"),
+            no_midi_in(Lang::En, "x"),
+            midi_in_mappings(Lang::En, 2),
             ports_list_error(Lang::En, "x"),
             route_tip(Lang::En, "CH", "+"),
             engine_status(Lang::En, true, 1, 120.0),

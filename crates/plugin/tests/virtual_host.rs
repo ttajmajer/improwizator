@@ -170,7 +170,7 @@ fn run_block(proc: &mut Processor, host: &Host, frames: u32, buf: &mut Vec<MidiE
 }
 
 fn random_edit(builder: &mut Builder, rng: &mut Rng) {
-    let (id, value) = match rng.below(10) {
+    let (id, value) = match rng.below(13) {
         0 => (100, rng.below(12) as f64),
         1 => (200, rng.below(2) as f64),
         2 => (300, rng.below(2) as f64),
@@ -180,6 +180,12 @@ fn random_edit(builder: &mut Builder, rng: &mut Rng) {
         6 => (110, rng.below(3) as f64),
         7 => (405, rng.below(4) as f64),
         8 => (104, 40.0 + rng.unit() * 200.0),
+        9 => (117, rng.below(2) as f64),
+        10 | 11 => {
+            let id = 902 + rng.below(9) as u32;
+            builder.set_param(id, 0.0);
+            (id, 1.0)
+        }
         _ => {
             builder.set_param(901, 0.0);
             (901, 1.0)

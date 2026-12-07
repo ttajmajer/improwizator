@@ -321,28 +321,39 @@ fn phrase_length_and_repeat_structure() {
 #[test]
 fn parameters_are_clamped() {
     let key = Key::new(PitchClass::C, Scale::Dorian);
+    let all_deco = Deco {
+        secdom: true,
+        borrow: true,
+        tritone: true,
+        slash: true,
+        pedal: true,
+        amount: 10,
+    };
     let wild = GenParams {
         complexity: 200,
         tension: 99,
-        borrowed: 77,
+        deco: Deco {
+            amount: 77,
+            ..all_deco
+        },
         phrase_bars: 0,
         ..GenParams::default()
     };
     let tame = GenParams {
         complexity: 10,
         tension: 10,
+        deco: all_deco,
         phrase_bars: 2,
         ..GenParams::default()
     };
     assert_eq!(generate_chords(key, &wild), generate_chords(key, &tame));
-    // `borrowed` is inactive in G1.
     let b = GenParams {
-        borrowed: 10,
+        deco: all_deco,
         ..GenParams::default()
     };
     assert_eq!(
-        generate_chords(key, &b),
-        generate_chords(key, &GenParams::default())
+        generate_chords(key, &b).len(),
+        generate_chords(key, &GenParams::default()).len()
     );
 }
 

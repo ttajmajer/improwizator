@@ -955,13 +955,13 @@ mod tests {
                 PartSpec::pad(PadConfig::default()),
                 PartSpec::bass(BassConfig::default()),
             ],
-            progression: Progression {
-                key: Key::new(PitchClass::C, Scale::Major),
-                steps: vec![ChordStep {
+            progression: Progression::diatonic(
+                Key::new(PitchClass::C, Scale::Major),
+                vec![ChordStep {
                     degree: 0,
                     chord_type: ChordType::Triad,
                 }],
-            },
+            ),
             chord_bars: ChordBars::One,
         }
     }
@@ -1036,13 +1036,13 @@ mod tests {
                 PartSpec::bass(BassConfig::default()),
                 PartSpec::arp(ArpConfig::default()),
             ],
-            progression: Progression {
-                key: Key::new(PitchClass::C, Scale::Major),
-                steps: vec![ChordStep {
+            progression: Progression::diatonic(
+                Key::new(PitchClass::C, Scale::Major),
+                vec![ChordStep {
                     degree: 0,
                     chord_type: ChordType::Triad,
                 }],
-            },
+            ),
             chord_bars: ChordBars::One,
         }
     }

@@ -3,20 +3,20 @@
 //! All coordinates are in "panel units" on a fixed `BASE_W x BASE_H` canvas; [`Fit`] maps them to
 //! the actual window while keeping the aspect ratio.
 
-use impro_core::{ChordType, Scale};
+use impro_core::{ChordType, Hint, Scale};
 
 use impro_model::accept::AcceptMode;
 use impro_model::i18n::Msg;
 use impro_model::logic::{
-    chord_type_label, scale_label, style_label, ChordLabel, MAX_BARS, ROOT_NAMES,
+    chord_type_label, scale_label, style_label, BridgeView, ChordLabel, MAX_BARS,
 };
 use impro_model::logic_parts::{arp_line, bass_line, pad_line, PartsView, Setup};
 
 /// Canvas of the horizontal device layout: part columns left and right of the main screen, the
 /// MIDI clock strip along the bottom.
 pub const BASE_W: f32 = 2.0 * MAIN_X + MAIN_W;
-pub const BASE_H: f32 = 616.0;
-pub const MIN_WINDOW: [f32; 2] = [1020.0, 416.0];
+pub const BASE_H: f32 = 660.0;
+pub const MIN_WINDOW: [f32; 2] = [1020.0, 440.0];
 /// Left edge of the main screen section (the original 24 unit panel margin plus the left column).
 pub const MAIN_X: f32 =
     crate::panel_parts::LEFT_X + crate::panel_parts::PLATE_W + crate::panel_parts::COLUMN_GAP;
@@ -145,16 +145,22 @@ pub struct Layout {
     /// Bars per chord: 1, 2, 4 (see [`CHORD_BARS`]).
     pub chord_bars: [R; 3],
     pub keys: [R; 12],
+    /// Key change switch: JUMP and BRIDGE keys, right of the key row.
+    pub key_change: [R; 2],
     pub random: R,
     pub start: R,
     pub apply: R,
     pub panic: R,
+    /// Manual chord change key and NEXT key, under the progression pads.
+    pub manual: R,
+    pub next: R,
     /// Change acceptance mode keys (see [`AcceptMode::ALL`]).
     pub accept: [R; 3],
     pub accept_caption: (f32, f32),
     pub scales_caption: (f32, f32),
     pub chord_caption: (f32, f32),
     pub keys_caption: (f32, f32),
+    pub key_change_caption: (f32, f32),
     pub pads_caption: (f32, f32),
     pub plates: [R; 3],
 }
@@ -175,15 +181,19 @@ impl Layout {
             scales: at.scales.map(|r| r.shifted(dx)),
             chord_bars: at.chord_bars.map(|r| r.shifted(dx)),
             keys: at.keys.map(|r| r.shifted(dx)),
+            key_change: at.key_change.map(|r| r.shifted(dx)),
             random: at.random.shifted(dx),
             start: at.start.shifted(dx),
             apply: at.apply.shifted(dx),
             panic: at.panic.shifted(dx),
+            manual: at.manual.shifted(dx),
+            next: at.next.shifted(dx),
             accept: at.accept.map(|r| r.shifted(dx)),
             accept_caption: mv(at.accept_caption),
             scales_caption: mv(at.scales_caption),
             chord_caption: mv(at.chord_caption),
             keys_caption: mv(at.keys_caption),
+            key_change_caption: mv(at.key_change_caption),
             pads_caption: mv(at.pads_caption),
             plates: at.plates.map(|r| r.shifted(dx)),
         }
@@ -202,7 +212,7 @@ impl Layout {
             R::new(678.0, 314.0, 34.0, 28.0),
             R::new(716.0, 314.0, 34.0, 28.0),
         ];
-        let keys = std::array::from_fn(|i| R::new(34.0 + 59.4 * i as f32, 394.0, 52.0, 40.0));
+        let keys = std::array::from_fn(|i| R::new(34.0 + 52.8 * i as f32, 438.0, 46.0, 40.0));
         let display_bezel = R::new(168.0, 54.0, 444.0, 156.0);
         Self {
             header: R::new(0.0, 0.0, BASE_W, 44.0),
@@ -213,20 +223,27 @@ impl Layout {
             scales,
             chord_bars,
             keys,
-            random: R::new(34.0, 470.0, 112.0, 54.0),
-            start: R::new(298.0, 454.0, 184.0, 84.0),
-            apply: R::new(500.0, 470.0, 128.0, 54.0),
-            panic: R::new(640.0, 470.0, 110.0, 54.0),
-            accept: std::array::from_fn(|i| R::new(154.0 + 46.0 * i as f32, 470.0, 42.0, 54.0)),
-            accept_caption: (221.0, 459.0),
+            key_change: [
+                R::new(672.0, 438.0, 38.0, 40.0),
+                R::new(714.0, 438.0, 38.0, 40.0),
+            ],
+            random: R::new(34.0, 514.0, 112.0, 54.0),
+            start: R::new(298.0, 498.0, 184.0, 84.0),
+            apply: R::new(500.0, 514.0, 128.0, 54.0),
+            panic: R::new(640.0, 514.0, 110.0, 54.0),
+            manual: R::new(168.0, 360.0, 150.0, 30.0),
+            next: R::new(462.0, 360.0, 150.0, 30.0),
+            accept: std::array::from_fn(|i| R::new(154.0 + 46.0 * i as f32, 514.0, 42.0, 54.0)),
+            accept_caption: (221.0, 503.0),
             scales_caption: (695.0, 62.0),
             chord_caption: (695.0, 300.0),
-            keys_caption: (390.0, 380.0),
+            keys_caption: (347.0, 424.0),
+            key_change_caption: (712.0, 424.0),
             pads_caption: (390.0, 226.0),
             plates: [
                 R::new(28.0, 56.0, 128.0, 304.0),
                 R::new(628.0, 56.0, 134.0, 304.0),
-                R::new(24.0, 368.0, 738.0, 76.0),
+                R::new(24.0, 412.0, 738.0, 76.0),
             ],
         }
     }
@@ -394,11 +411,33 @@ pub struct DisplayInput<'a> {
     /// Edits wait for APPLY.
     pub waiting_for_apply: bool,
     pub message: Option<&'a str>,
+    /// A key bridge that waits or plays: its status is appended and its chord is shown.
+    pub bridge: Option<&'a BridgeView>,
+}
+
+/// LED of a key button for its [`Hint`]: brightness and whether the lamp is green; `None` for
+/// the selected key (lit as usual) and for unrelated keys.
+pub fn key_hint_led(hint: Hint) -> Option<(f32, bool)> {
+    match hint {
+        Hint::Near(1) => Some((0.55, false)),
+        Hint::Near(2) => Some((0.35, false)),
+        Hint::Near(3) => Some((0.20, false)),
+        Hint::Relative => Some((0.45, true)),
+        _ => None,
+    }
 }
 
 pub fn display_text(i: &DisplayInput) -> DisplayText {
     let p = &i.setup.params;
-    let (chord_name, chord_numeral) = i.current.map_or(("--".to_string(), String::new()), |c| {
+    let shown = match i.bridge {
+        Some(BridgeView {
+            playing: true,
+            chord: Some(c),
+            ..
+        }) => Some(c),
+        _ => i.current,
+    };
+    let (chord_name, chord_numeral) = shown.map_or(("--".to_string(), String::new()), |c| {
         (c.name.clone(), c.numeral.clone())
     });
     let (bar, position) = if i.playing {
@@ -420,8 +459,12 @@ pub fn display_text(i: &DisplayInput) -> DisplayText {
         }
         (None, true) => format!("{play} | {mode}"),
     };
+    let status = match (i.message, i.bridge) {
+        (None, Some(b)) => format!("{status} | {}", b.status),
+        _ => status,
+    };
     DisplayText {
-        key: ROOT_NAMES[usize::from(p.root % 12)].to_string(),
+        key: impro_core::label::tonic_name(p.key()),
         scale: scale_label(p.scale).to_uppercase(),
         chord_type: if i.setup.pad.follow {
             "FOLLOW".to_string()
@@ -451,6 +494,8 @@ mod tests {
             ("start", l.start),
             ("apply", l.apply),
             ("panic", l.panic),
+            ("manual", l.manual),
+            ("next", l.next),
             ("display", l.display_bezel),
             ("pads", l.pads_area),
         ];
@@ -458,6 +503,7 @@ mod tests {
         v.extend(l.chord_bars.iter().map(|r| ("chord_bars", *r)));
         v.extend(l.accept.iter().map(|r| ("accept", *r)));
         v.extend(l.keys.iter().map(|r| ("key", *r)));
+        v.extend(l.key_change.iter().map(|r| ("key_change", *r)));
         v.extend(
             l.knobs
                 .iter()
@@ -480,6 +526,26 @@ mod tests {
             }
         }
         assert!(l.display_bezel.contains(&l.display));
+    }
+
+    #[test]
+    fn key_change_keys_are_a_finger_wide_and_fit_their_labels() {
+        use crate::panel_parts::{shrink_to_fit, GLYPH_EM};
+        let l = Layout::new();
+        let scale = fit(MIN_WINDOW[0], MIN_WINDOW[1]).scale;
+        for r in l.keys.iter().chain(&l.key_change) {
+            assert!(r.w * scale >= 22.0 && r.h * scale >= 15.0, "{r:?}");
+        }
+        for label in ["SKOK", "MOST", "JUMP", "BRIDGE"] {
+            for r in &l.key_change {
+                let size = shrink_to_fit(label, 8.5, r.w - 4.0);
+                assert!(
+                    label.chars().count() as f32 * size * GLYPH_EM <= r.w - 4.0,
+                    "{label}"
+                );
+            }
+        }
+        assert!(l.key_change[1].right() <= l.plates[2].right());
     }
 
     #[test]
@@ -628,7 +694,48 @@ mod tests {
             queued: false,
             waiting_for_apply: false,
             message: None,
+            bridge: None,
         }
+    }
+
+    #[test]
+    fn bridge_status_and_chord_reach_the_display() {
+        let s = Setup::default();
+        let none = PartsView::default();
+        let label = |n: &str| ChordLabel {
+            numeral: "V".into(),
+            name: n.into(),
+        };
+        let view = BridgeView {
+            playing: true,
+            landing: false,
+            status: "MOST C→G 1/2".into(),
+            chord: Some(label("D7")),
+            landing_label: label("G"),
+        };
+        let cur = label("C");
+        let mut i = input(&s, &none, Some(&cur));
+        i.playing = true;
+        i.bridge = Some(&view);
+        let t = display_text(&i);
+        assert!(t.status.ends_with("| MOST C→G 1/2"), "{}", t.status);
+        assert_eq!(t.chord_name, "D7");
+        let waiting = BridgeView {
+            playing: false,
+            chord: None,
+            ..view.clone()
+        };
+        i.bridge = Some(&waiting);
+        assert_eq!(display_text(&i).chord_name, "C");
+    }
+
+    #[test]
+    fn key_hint_levels() {
+        assert_eq!(key_hint_led(Hint::Near(1)), Some((0.55, false)));
+        assert_eq!(key_hint_led(Hint::Near(3)), Some((0.20, false)));
+        assert_eq!(key_hint_led(Hint::Relative), Some((0.45, true)));
+        assert_eq!(key_hint_led(Hint::Current), None);
+        assert_eq!(key_hint_led(Hint::None), None);
     }
 
     fn setup_with(f: impl FnOnce(&mut Setup)) -> Setup {
@@ -799,6 +906,6 @@ mod tests {
         let t = display_text(&input(&s, &none, None));
         assert_eq!(t.bpm, "120");
         assert_eq!(t.position, "-/1");
-        assert!(ROOT_NAMES.contains(&t.key.as_str()));
+        assert_eq!(t.key, "Ab");
     }
 }

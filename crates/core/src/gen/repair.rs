@@ -4,10 +4,11 @@ use super::phrase::{degree_of, Gen};
 use super::profile::eligible;
 use crate::{ChordSpec, ChordType, Func};
 
-/// Number of rule violations in a sequence of degrees:
+/// Number of rule violations in a sequence of chord identities (scale degrees, or root pitch
+/// classes once chords leave the scale):
 /// - equal neighbours (also across the loop join unless `closed`);
 /// - an A-B-A-B-... swing longer than six chords.
-pub(super) fn problems(seq: &[usize], closed: bool) -> usize {
+pub(super) fn problems<T: PartialEq>(seq: &[T], closed: bool) -> usize {
     let n = seq.len();
     let mut count = seq.windows(2).filter(|w| w[0] == w[1]).count();
     if n >= 2 && !closed && seq[n - 1] == seq[0] {

@@ -170,16 +170,16 @@ fn block_time(k: u64) -> Duration {
 }
 
 fn progression(degrees: &[usize]) -> Progression {
-    Progression {
-        key: Key::new(PitchClass::C, Scale::Major),
-        steps: degrees
+    Progression::diatonic(
+        Key::new(PitchClass::C, Scale::Major),
+        degrees
             .iter()
             .map(|&degree| ChordStep {
                 degree,
                 chord_type: ChordType::Triad,
             })
             .collect(),
-    }
+    )
 }
 
 fn parts() -> Vec<PartSpec> {

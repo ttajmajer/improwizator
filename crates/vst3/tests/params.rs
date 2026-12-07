@@ -1,8 +1,10 @@
 use impro_model::i18n::Lang;
+use impro_plugin::learn::{CcMemory, LearnConfig, Mapping, MidiMsg, Source, SourceKind, Target};
 use impro_plugin::ParamSource;
 use impro_plugin::{ParamKind, ParamSpec, PluginState, PARAMS};
 use impro_vst3::editor::param_changes;
-use impro_vst3::params::{ImproParams, LANG_FIELD, SIZE_FIELD, STATE_FIELD};
+use impro_vst3::params::{ImproParams, LANG_FIELD, LEARN_FIELD, SIZE_FIELD, STATE_FIELD};
+use nice_plug::params::persist::serialize_field;
 use nice_plug::prelude::*;
 use std::collections::{BTreeMap, HashSet};
 
@@ -12,12 +14,12 @@ fn ptr(params: &ImproParams, spec: &ParamSpec) -> ParamPtr {
 
 #[test]
 fn exposes_every_table_entry_with_stable_ids() {
-    assert_eq!(PARAMS.len(), 44);
+    assert_eq!(PARAMS.len(), 62);
     let params = ImproParams::default();
     let map = params.param_map();
-    assert_eq!(map.len(), 44);
+    assert_eq!(map.len(), 62);
     let ids: HashSet<&str> = map.iter().map(|(id, _, _)| id.as_str()).collect();
-    assert_eq!(ids.len(), 44);
+    assert_eq!(ids.len(), 62);
     for (spec, (id, p, group)) in PARAMS.iter().zip(&map) {
         assert_eq!(id, spec.key);
         assert_eq!(unsafe { p.name() }, spec.name);
@@ -248,4 +250,149 @@ fn editor_changes_normalize_like_the_host_parameters() {
             }
         }
     }
+}
+
+fn trigger_index(key: &str) -> usize {
+    PARAMS.iter().position(|s| s.key == key).unwrap()
+}
+
+#[test]
+fn fired_trigger_counts_one_edge_however_short_or_long() {
+    let params = ImproParams::default();
+    let i = trigger_index("trigger.apply");
+    assert_eq!(params.trigger_count(i), Some(0));
+    params.fire(i);
+    for _ in 0..5 {
+        assert_eq!(params.trigger_count(i), Some(1));
+    }
+    params.fire(i);
+    assert_eq!(params.trigger_count(i), Some(2));
+    assert_eq!(params.trigger_count(trigger_index("pad.voices")), None);
+}
+
+#[test]
+fn host_held_trigger_counts_one_edge_per_press() {
+    let params = ImproParams::default();
+    let i = trigger_index("trigger.apply");
+    let p = ptr(&params, &PARAMS[i]);
+    unsafe { p._internal_set_normalized_value(1.0) };
+    for _ in 0..5 {
+        assert_eq!(params.trigger_count(i), Some(1));
+    }
+    unsafe { p._internal_set_normalized_value(0.0) };
+    assert_eq!(params.trigger_count(i), Some(1));
+    unsafe { p._internal_set_normalized_value(1.0) };
+    assert_eq!(params.trigger_count(i), Some(2));
+}
+
+fn learn_config() -> LearnConfig {
+    let mut cfg = LearnConfig {
+        omni: true,
+        input: Some("not saved in the plugin".into()),
+        ..LearnConfig::default()
+    };
+    for (kind, number, channel, key) in [
+        (SourceKind::Cc, 20, 0, "tempo_fallback"),
+        (SourceKind::Note, 36, 3, "trigger.apply"),
+    ] {
+        cfg.map.insert(Mapping {
+            source: Source {
+                kind,
+                number,
+                channel,
+            },
+            target: Target::param(key).unwrap(),
+        });
+    }
+    cfg
+}
+
+fn cc20(value: u8) -> MidiMsg {
+    MidiMsg {
+        kind: SourceKind::Cc,
+        number: 20,
+        channel: 0,
+        value,
+    }
+}
+
+#[test]
+fn learn_map_round_trips_through_the_saved_fields() {
+    let params = ImproParams::default();
+    params.learn().set_config(&learn_config());
+    let fields = params.serialize_fields();
+    assert!(fields.contains_key(LEARN_FIELD));
+
+    let restored = ImproParams::default();
+    restored.deserialize_fields(&fields);
+    let saved = LearnConfig {
+        input: None,
+        ..learn_config()
+    };
+    assert_eq!(restored.learn().config(), saved);
+    assert!(restored.learn().omni());
+    // the audio-side table was rebuilt: the mapped CC now moves the parameter
+    let i = trigger_index("tempo_fallback");
+    let before = restored.value(i);
+    restored.apply_midi(&mut CcMemory::new(), &cc20(127));
+    assert_ne!(restored.value(i), before);
+}
+
+#[test]
+fn a_state_without_the_learn_field_has_an_empty_map_and_the_same_parameters() {
+    let source = ImproParams::default();
+    source.apply_state(&busy_state());
+    let mut fields = source.serialize_fields();
+    fields.remove(LEARN_FIELD);
+
+    let params = ImproParams::default();
+    params.learn().set_config(&learn_config());
+    params.deserialize_fields(&fields);
+    assert_eq!(params.learn().config(), LearnConfig::default());
+    assert!(!params.learn().omni());
+    assert_eq!(params.snapshot(), source.snapshot());
+    let before = params.snapshot();
+    params.apply_midi(&mut CcMemory::new(), &cc20(127));
+    assert_eq!(params.snapshot(), before, "the audio table was cleared too");
+}
+
+#[test]
+fn damaged_learn_lines_are_skipped_and_junk_leaves_the_parameters_alone() {
+    let source = ImproParams::default();
+    source.apply_state(&busy_state());
+    let mut fields = source.serialize_fields();
+    let text = "impro-learn v1\nomni=1\nmap=cc:1:20=tempo_fallback\nmap=cc:99:1=tempo_fallback\nmap=bogus\nmap=cc:1:21=no.such.key\nnonsense\n";
+    fields.insert(LEARN_FIELD.into(), serialize_field(&text).unwrap());
+
+    let params = ImproParams::default();
+    params.deserialize_fields(&fields);
+    let cfg = params.learn().config();
+    assert!(cfg.omni);
+    assert_eq!(cfg.map.len(), 1);
+    assert_eq!(params.snapshot(), source.snapshot());
+
+    for junk in ["{not json", "42", "\"\""] {
+        fields.insert(LEARN_FIELD.into(), junk.into());
+        let params = ImproParams::default();
+        params.deserialize_fields(&fields);
+        assert!(params.learn().config().map.is_empty(), "{junk}");
+        assert_eq!(params.snapshot(), source.snapshot(), "{junk}");
+    }
+}
+
+#[test]
+fn a_state_with_the_learn_field_loads_the_same_parameters_as_without() {
+    let source = ImproParams::default();
+    source.apply_state(&busy_state());
+    source.learn().set_config(&learn_config());
+    let with = source.serialize_fields();
+    let mut without = with.clone();
+    without.remove(LEARN_FIELD);
+
+    let a = ImproParams::default();
+    a.deserialize_fields(&with);
+    let b = ImproParams::default();
+    b.deserialize_fields(&without);
+    assert_eq!(a.snapshot(), b.snapshot());
+    assert_eq!(a.snapshot(), source.snapshot());
 }

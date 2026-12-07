@@ -10,9 +10,14 @@ use midir::os::unix::VirtualOutput;
 use midir::{MidiOutput, MidiOutputConnection};
 
 #[cfg(test)]
+mod engine_bridge_prop_tests;
+#[cfg(test)]
+mod engine_manual_prop_tests;
+#[cfg(test)]
 mod engine_outputs_tests;
 #[cfg(test)]
 mod engine_prop_tests;
+mod input;
 mod outputs;
 mod ports;
 mod scheduler;
@@ -25,6 +30,10 @@ pub use impro_engine::{
     VirtualClock, ACCENT_BOOST, ARP_ROUTE, BASS_ROUTE, BEATS_PER_BAR, CHANNEL, MAX_BPM,
     MAX_RATCHET, MIDI_CLOCK, MIDI_START, MIDI_STOP, MIN_BPM, PAD_ROUTE, PPQN, PULSES_PER_BAR,
     SYNC_PORT, TICKS_PER_BAR, TICKS_PER_BEAT, TICKS_PER_PULSE,
+};
+pub use input::{
+    filter_message, is_own_input, AfterSend, InputConnection, MidiInBackend, MockMidiIn, RawMidi,
+    SystemInputs, INPUT_CLIENT, INPUT_PORT_NAME,
 };
 pub use outputs::{
     BoxedOut, Outputs, ARP_CLIENT, ARP_PORT_NAME, BASS_CLIENT, BASS_PORT_NAME, PAD_CLIENT,

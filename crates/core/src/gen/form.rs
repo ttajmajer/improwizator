@@ -137,6 +137,21 @@ fn substitute(g: &mut Gen, slots: &mut [Slot], fixed: usize, count: usize, bias:
     }
 }
 
+/// Target tension of every slot, as the phrases of [`build`] use it (no randomness).
+pub(super) fn tension_curve(bars: usize, phrase_bars: u8, tension: u8) -> Vec<u8> {
+    if bars == 0 {
+        return Vec::new();
+    }
+    layout(bars, usize::from(phrase_bars.clamp(2, 8)))
+        .iter()
+        .enumerate()
+        .flat_map(|(i, &len)| {
+            let bias = u8::from(role_of(i) == Role::B);
+            (0..len).map(move |j| tension_target(j, len, tension, bias))
+        })
+        .collect()
+}
+
 pub(super) fn build(g: &mut Gen, bars: usize, phrase_bars: u8, ending: Ending) -> Built {
     let lens = layout(bars, usize::from(phrase_bars.clamp(2, 8)));
     let n = lens.len();

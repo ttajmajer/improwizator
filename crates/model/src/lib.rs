@@ -7,4 +7,6 @@ pub mod logic_parts;
 pub mod pending;
 
 #[cfg(test)]
+mod bridge_tests;
+#[cfg(test)]
 mod reload_tests;

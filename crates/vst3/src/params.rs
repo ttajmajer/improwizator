@@ -10,6 +10,8 @@
 //! host-visible parameters; the seed, which is not a parameter, is kept next to them.
 
 use impro_model::i18n::{self, Lang};
+use impro_plugin::learn::{CcMemory, Effect, LearnConfig, LearnMap, MidiMsg};
+use impro_plugin::learn_rt::{process_message, LearnShared, LearnTable};
 use impro_plugin::{ParamKind, ParamSource, ParamSpec, PluginState, PARAMS};
 use nice_plug::params::persist::{deserialize_field, serialize_field};
 use nice_plug::params::InternalParamMut;
@@ -26,6 +28,10 @@ pub const LANG_FIELD: &str = "editor-lang";
 
 /// Key of the persisted field with the editor size in logical points (`[width, height]`).
 pub const SIZE_FIELD: &str = "editor-size";
+
+/// Key of the persisted field with the MIDI learn settings (`LearnConfig` text, see
+/// [`LearnHub::config`]).
+pub const LEARN_FIELD: &str = "midi-learn";
 
 /// Gate parameters move in steps of 5% of a step (50 per mille); the table only clamps them.
 pub const GATE_STEP_PERMILLE: f64 = 50.0;
@@ -160,10 +166,59 @@ fn group_of(spec: &ParamSpec) -> &'static str {
     }
 }
 
+/// MIDI learn state shared between the audio thread and the editor/state code. Everything here is
+/// atomic, so the audio thread reads it without locks or allocation.
+#[derive(Default)]
+pub struct LearnHub {
+    /// CC and Note On mappings to parameters, read by the audio thread.
+    pub table: LearnTable,
+    /// Arming and the captured source.
+    pub shared: LearnShared,
+    omni: AtomicBool,
+    /// The mappings as loaded into `table`, for the editor and the saved state. Never touched by
+    /// the audio thread (it may block).
+    map: Mutex<LearnMap>,
+}
+
+impl LearnHub {
+    /// Whether the channel of a mapping is ignored.
+    pub fn omni(&self) -> bool {
+        self.omni.load(Ordering::Relaxed)
+    }
+
+    pub fn set_omni(&self, omni: bool) {
+        self.omni.store(omni, Ordering::Relaxed);
+    }
+
+    /// The settings that are saved with the project: omni and the mappings. The input port is an
+    /// application setting and not part of the plugin state, so `input` is `None`.
+    pub fn config(&self) -> LearnConfig {
+        LearnConfig {
+            omni: self.omni(),
+            input: None,
+            map: self.map.lock().map(|m| m.clone()).unwrap_or_default(),
+        }
+    }
+
+    /// Replaces the settings: the audio thread uses the new table from its next message on.
+    /// Call from the editor or state code, never from the audio thread.
+    pub fn set_config(&self, config: &LearnConfig) {
+        if let Ok(mut map) = self.map.lock() {
+            map.clone_from(&config.map);
+        }
+        self.table.load(&config.map);
+        self.set_omni(config.omni);
+    }
+}
+
 /// All parameters of the plugin plus the seed, which only lives in the saved state, and the
 /// editor settings saved with the project.
 pub struct ImproParams {
     slots: Vec<Slot>,
+    /// Rising edges of every trigger, one counter per [`PARAMS`] entry (unused for other kinds).
+    fired: Box<[AtomicU64]>,
+    /// Whether the host-visible value of each trigger was on when last polled.
+    held: Box<[AtomicBool]>,
     seed: AtomicU64,
     /// A seed set in the editor that the builder has not taken yet.
     seed_requested: AtomicBool,
@@ -174,6 +229,7 @@ pub struct ImproParams {
     lang: AtomicU8,
     /// Editor size in logical points as `f32` bits (width, height); 0 = the default size.
     editor_size: [AtomicU32; 2],
+    learn: LearnHub,
 }
 
 impl Default for ImproParams {
@@ -181,11 +237,14 @@ impl Default for ImproParams {
         let state = PluginState::default();
         Self {
             slots: PARAMS.iter().map(Slot::new).collect(),
+            fired: PARAMS.iter().map(|_| AtomicU64::new(0)).collect(),
+            held: PARAMS.iter().map(|_| AtomicBool::new(false)).collect(),
             seed: AtomicU64::new(state.setup.params.seed),
             seed_requested: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             lang: AtomicU8::new(lang_code(i18n::detect_from_env())),
             editor_size: [AtomicU32::new(0), AtomicU32::new(0)],
+            learn: LearnHub::default(),
         }
     }
 }
@@ -243,6 +302,47 @@ impl ImproParams {
         snapped(&PARAMS[index], self.slots[index].plain())
     }
 
+    /// Counts a rising edge of the trigger at `index`, so the builder sees exactly one however
+    /// short the pulse (real-time safe: one atomic add).
+    pub fn fire(&self, index: usize) {
+        self.fired[index].fetch_add(1, Ordering::Release);
+    }
+
+    /// Rising edges of the trigger at `index`: those counted by [`ImproParams::fire`] plus the
+    /// off-to-on changes of the host-visible value seen since the last call. `None` for
+    /// parameters that are not triggers.
+    pub fn trigger_edges(&self, index: usize) -> Option<u64> {
+        PARAMS[index].trigger_action()?;
+        let on = self.slots[index].plain() >= 0.5;
+        if on && !self.held[index].swap(true, Ordering::AcqRel) {
+            self.fire(index);
+        } else if !on {
+            self.held[index].store(false, Ordering::Release);
+        }
+        Some(self.fired[index].load(Ordering::Acquire))
+    }
+
+    /// The MIDI learn state.
+    pub fn learn(&self) -> &LearnHub {
+        &self.learn
+    }
+
+    /// Audio-thread entry for a MIDI message: captures it while learn is armed, otherwise applies
+    /// the mapped parameter change. The slot is written like a host change, without telling the
+    /// host (the builder polls the slots and sees the new value). Does not allocate or block.
+    pub fn apply_midi(&self, memory: &mut CcMemory, msg: &MidiMsg) {
+        let hub = &self.learn;
+        match process_message(&hub.table, &hub.shared, hub.omni(), memory, msg) {
+            Some(Effect::SetParam { index, value }) => self.slots[index].set_plain(value),
+            Some(Effect::Toggle { index }) => {
+                let slot = &self.slots[index];
+                slot.set_plain(if slot.plain() >= 0.5 { 0.0 } else { 1.0 });
+            }
+            Some(Effect::Fire { index }) => self.fire(index),
+            Some(Effect::Act(_) | Effect::SetApp { .. }) | None => {}
+        }
+    }
+
     pub fn seed(&self) -> u64 {
         self.seed.load(Ordering::Relaxed)
     }
@@ -294,7 +394,7 @@ impl ImproParams {
     }
 }
 
-/// What the builder thread polls ([`impro_plugin::sync`]); triggers are read as plain values.
+/// What the builder thread polls ([`impro_plugin::sync`]); triggers are read as edge counts.
 impl ParamSource for ImproParams {
     fn generation(&self) -> u64 {
         ImproParams::generation(self)
@@ -314,6 +414,10 @@ impl ParamSource for ImproParams {
 
     fn snapshot(&self) -> PluginState {
         ImproParams::snapshot(self)
+    }
+
+    fn trigger_count(&self, index: usize) -> Option<u64> {
+        self.trigger_edges(index)
     }
 
     fn take_seed_request(&self) -> Option<u64> {
@@ -348,6 +452,9 @@ unsafe impl Params for ImproParams {
                 fields.insert(SIZE_FIELD.to_string(), json);
             }
         }
+        if let Ok(json) = serialize_field(&self.learn.config().to_text()) {
+            fields.insert(LEARN_FIELD.to_string(), json);
+        }
         fields
     }
 
@@ -365,6 +472,12 @@ unsafe impl Params for ImproParams {
         {
             self.set_editor_size(w, h);
         }
+        // a state without the field (saved before MIDI learn existed) has no mappings
+        let learn = field(LEARN_FIELD)
+            .and_then(|j| deserialize_field::<String>(j).ok())
+            .map(|text| LearnConfig::from_text(&text))
+            .unwrap_or_default();
+        self.learn.set_config(&learn);
         let Some(json) = serialized.get(STATE_FIELD) else {
             return;
         };

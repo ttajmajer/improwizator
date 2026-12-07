@@ -1,7 +1,9 @@
 //! Turtle for the LV2 bundle, generated from [`PARAMS`] so the ports can never drift from the
 //! parameter table. `gen-ttl` writes these files into a bundle directory.
 
-use crate::{BINARY_NAME, PLUGIN_URI, PORT_CONTROL_BASE, PORT_MIDI_OUT, PORT_TRANSPORT_IN};
+use crate::{
+    port_midi_in, BINARY_NAME, PLUGIN_URI, PORT_CONTROL_BASE, PORT_MIDI_OUT, PORT_TRANSPORT_IN,
+};
 use impro_plugin::{ParamKind, ParamSpec, PARAMS};
 use std::fmt::Write;
 
@@ -83,7 +85,7 @@ pub fn manifest_ttl() -> String {
     )
 }
 
-/// The plugin description: metadata, the two atom ports and one control port per parameter.
+/// The plugin description: metadata, the atom ports and one control port per parameter.
 pub fn plugin_ttl() -> String {
     let mut s = String::new();
     s.push_str(
@@ -119,6 +121,13 @@ pub fn plugin_ttl() -> String {
         s.push_str(" , ");
         render_control_port(&mut s, &port);
     }
+    let _ = write!(
+        s,
+        " , [\n        a lv2:InputPort , atom:AtomPort ;\n        atom:bufferType atom:Sequence ;\n        \
+         atom:supports midi:MidiEvent ;\n        lv2:index {min} ;\n        \
+         lv2:symbol \"midi_in\" ;\n        lv2:name \"MIDI in\"\n    ]",
+        min = port_midi_in(),
+    );
     s.push_str(" .\n");
     s
 }
@@ -200,13 +209,17 @@ mod tests {
             );
             assert!(seen.insert(p.symbol.clone()), "duplicate {}", p.symbol);
         }
-        assert!(!seen.contains("transport_in") && !seen.contains("midi_out"));
+        assert!(
+            !seen.contains("transport_in")
+                && !seen.contains("midi_out")
+                && !seen.contains("midi_in")
+        );
     }
 
     #[test]
     fn generated_text_has_every_port_once() {
         let ttl = plugin_ttl();
-        assert_eq!(ttl.matches("lv2:index").count(), 2 + PARAMS.len());
+        assert_eq!(ttl.matches("lv2:index").count(), 3 + PARAMS.len());
         assert_eq!(
             ttl.matches("a lv2:InputPort , lv2:ControlPort").count(),
             PARAMS.len()

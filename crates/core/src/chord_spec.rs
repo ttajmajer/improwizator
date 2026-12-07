@@ -79,6 +79,95 @@ impl ChordKind {
         }
     }
 
+    /// Chord symbol suffix ("" = major, "m7b5", ...).
+    pub const fn symbol(self) -> &'static str {
+        match self {
+            ChordKind::Maj => "",
+            ChordKind::Min => "m",
+            ChordKind::Dim => "dim",
+            ChordKind::Aug => "aug",
+            ChordKind::Sus2 => "sus2",
+            ChordKind::Sus4 => "sus4",
+            ChordKind::Maj7 => "maj7",
+            ChordKind::Dom7 => "7",
+            ChordKind::Min7 => "m7",
+            ChordKind::HalfDim7 => "m7b5",
+            ChordKind::Dim7 => "dim7",
+            ChordKind::MinMaj7 => "mMaj7",
+            ChordKind::Maj6 => "6",
+            ChordKind::Min6 => "m6",
+            ChordKind::Add9 => "add9",
+            ChordKind::MinAdd9 => "madd9",
+            ChordKind::Maj9 => "maj9",
+            ChordKind::Dom9 => "9",
+            ChordKind::Min9 => "m9",
+            ChordKind::Dom7sus4 => "7sus4",
+        }
+    }
+
+    /// Inverse of [`intervals`](Self::intervals): matches the interval set mod 12
+    /// (order and octave ignored; the root 0 must be present).
+    pub fn from_intervals(intervals: &[u8]) -> Option<ChordKind> {
+        let set = |ivs: &[u8]| {
+            let mut m = 0u16;
+            for &i in ivs {
+                m |= 1 << (i % 12);
+            }
+            m
+        };
+        let want = set(intervals);
+        ChordKind::ALL
+            .into_iter()
+            .find(|k| set(k.intervals()) == want)
+    }
+
+    /// Same harmonic colour expressed as another [`ChordType`]; total and idempotent.
+    ///
+    /// Keeps the third (major/minor/diminished/augmented) and dominant character:
+    /// - Triad: plain triad of that quality (sus kinds give Sus4/Sus2, Dom7sus4 gives Sus4).
+    /// - Seventh: Maj7 / Dom7 (stays dominant) / Min7 (MinMaj7 stays); diminished kinds keep
+    ///   HalfDim7 or Dim7 and a plain Dim becomes Dim7; Aug becomes Dom7; Sus4 becomes Dom7sus4,
+    ///   Sus2 stays Sus2 (no 7sus2 kind).
+    /// - Sus2 / Sus4: always that sus chord.
+    /// - Sixth: Maj6 for major, dominant, augmented and sus; Min6 for minor and diminished.
+    /// - Ninth: Maj9 / Dom9 / Min9; diminished gives Min9, Aug and sus4 give Dom9, Sus2 gives Maj9.
+    pub const fn with_type(self, ty: ChordType) -> ChordKind {
+        use ChordKind::*;
+        match ty {
+            ChordType::Sus2 => Sus2,
+            ChordType::Sus4 => Sus4,
+            ChordType::Triad => match self {
+                Maj | Add9 | Maj6 | Maj7 | Dom7 | Maj9 | Dom9 => Maj,
+                Min | MinAdd9 | Min6 | Min7 | MinMaj7 | Min9 => Min,
+                Dim | HalfDim7 | Dim7 => Dim,
+                Aug => Aug,
+                Sus2 => Sus2,
+                Sus4 | Dom7sus4 => Sus4,
+            },
+            ChordType::Seventh => match self {
+                Maj | Add9 | Maj6 | Maj7 | Maj9 => Maj7,
+                Dom7 | Dom9 | Aug => Dom7,
+                Min | MinAdd9 | Min6 | Min7 | Min9 => Min7,
+                MinMaj7 => MinMaj7,
+                Dim | Dim7 => Dim7,
+                HalfDim7 => HalfDim7,
+                Sus2 => Sus2,
+                Sus4 | Dom7sus4 => Dom7sus4,
+            },
+            ChordType::Sixth => match self {
+                Maj | Add9 | Maj6 | Maj7 | Dom7 | Maj9 | Dom9 | Aug | Sus2 | Sus4 | Dom7sus4 => {
+                    Maj6
+                }
+                Min | MinAdd9 | Min6 | Min7 | MinMaj7 | Min9 | Dim | HalfDim7 | Dim7 => Min6,
+            },
+            ChordType::Ninth => match self {
+                Maj | Add9 | Maj6 | Maj7 | Maj9 | Sus2 => Maj9,
+                Dom7 | Dom9 | Aug | Sus4 | Dom7sus4 => Dom9,
+                Min | MinAdd9 | Min6 | Min7 | MinMaj7 | Min9 | Dim | HalfDim7 | Dim7 => Min9,
+            },
+        }
+    }
+
     /// Harmonic tension 0..=4 (0 = stable triad, 4 = half/fully diminished seventh).
     pub const fn tension(self) -> u8 {
         match self {
@@ -166,6 +255,18 @@ impl ChordSpec {
             bass: None,
             len: Self::BAR,
         }
+    }
+
+    /// Same chord re-voiced as another [`ChordType`]; bass and length are kept.
+    pub const fn with_type(mut self, ty: ChordType) -> Self {
+        self.body = match self.body {
+            ChordBody::Scale { degree, .. } => ChordBody::Scale { degree, ty },
+            ChordBody::Fixed { root, kind } => ChordBody::Fixed {
+                root,
+                kind: kind.with_type(ty),
+            },
+        };
+        self
     }
 
     /// Same chord over another bass note (semitones above the key root).
@@ -263,6 +364,68 @@ mod tests {
         assert_eq!(ChordKind::Dim7.intervals(), [0, 3, 6, 9]);
         assert_eq!(ChordKind::Dom7sus4.intervals(), [0, 5, 7, 10]);
         assert_eq!(ChordKind::Min9.intervals(), [0, 3, 7, 10, 14]);
+    }
+
+    #[test]
+    fn symbols_are_unique() {
+        let syms: std::collections::HashSet<_> =
+            ChordKind::ALL.iter().map(|k| k.symbol()).collect();
+        assert_eq!(syms.len(), ChordKind::ALL.len());
+        assert_eq!(ChordKind::Maj.symbol(), "");
+        assert_eq!(ChordKind::HalfDim7.symbol(), "m7b5");
+    }
+
+    #[test]
+    fn from_intervals_inverts_intervals() {
+        for k in ChordKind::ALL {
+            assert_eq!(ChordKind::from_intervals(k.intervals()), Some(k));
+        }
+        assert_eq!(ChordKind::from_intervals(&[7, 4, 0]), Some(ChordKind::Maj));
+        assert_eq!(
+            ChordKind::from_intervals(&[0, 4, 7, 2]),
+            Some(ChordKind::Add9)
+        );
+        assert_eq!(ChordKind::from_intervals(&[0, 1, 2]), None);
+        assert_eq!(ChordKind::from_intervals(&[]), None);
+    }
+
+    #[test]
+    fn with_type_is_total_idempotent_and_keeps_quality() {
+        for k in ChordKind::ALL {
+            for ty in ChordType::ALL {
+                let r = k.with_type(ty);
+                assert!(ChordKind::ALL.contains(&r));
+                assert_eq!(r.with_type(ty), r, "{k:?} {ty:?}");
+            }
+        }
+        use ChordKind::*;
+        assert_eq!(Dom7.with_type(ChordType::Triad), Maj);
+        assert_eq!(HalfDim7.with_type(ChordType::Triad), Dim);
+        assert_eq!(Dom7sus4.with_type(ChordType::Triad), Sus4);
+        assert_eq!(Maj.with_type(ChordType::Seventh), Maj7);
+        assert_eq!(Dom9.with_type(ChordType::Seventh), Dom7);
+        assert_eq!(Min.with_type(ChordType::Seventh), Min7);
+        assert_eq!(HalfDim7.with_type(ChordType::Seventh), HalfDim7);
+        assert_eq!(Dim.with_type(ChordType::Seventh), Dim7);
+        assert_eq!(Min7.with_type(ChordType::Sixth), Min6);
+        assert_eq!(Dom7.with_type(ChordType::Ninth), Dom9);
+        assert_eq!(Min.with_type(ChordType::Sus4), Sus4);
+    }
+
+    #[test]
+    fn spec_with_type_keeps_bass_and_len() {
+        let s = ChordSpec::scale(4, ChordType::Triad).with_type(ChordType::Seventh);
+        assert_eq!(s, ChordSpec::scale(4, ChordType::Seventh));
+        let f = ChordSpec::fixed(7, ChordKind::Dom7)
+            .with_bass(11)
+            .with_len(1)
+            .with_type(ChordType::Triad);
+        assert_eq!(
+            f,
+            ChordSpec::fixed(7, ChordKind::Maj)
+                .with_bass(11)
+                .with_len(1)
+        );
     }
 
     #[test]

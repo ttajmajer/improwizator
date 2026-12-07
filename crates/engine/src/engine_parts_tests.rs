@@ -28,16 +28,16 @@ pub fn key() -> Key {
 }
 
 pub fn prog(degrees: &[usize]) -> Progression {
-    Progression {
-        key: key(),
-        steps: degrees
+    Progression::diatonic(
+        key(),
+        degrees
             .iter()
             .map(|&degree| ChordStep {
                 degree,
                 chord_type: ChordType::Triad,
             })
             .collect(),
-    }
+    )
 }
 
 pub fn steps(rate: Rate, gate_permille: u16) -> Rhythm {
@@ -517,6 +517,45 @@ fn immediate_hold_changes_only_the_differing_notes() {
     ev.extend(swap);
     ev.extend(run_until(&mut e, &clock, 4 * BAR));
     assert_eq!(ons(&ev, BASS_ROUTE).len(), 3, "no retrigger on later bars");
+}
+
+/// Every NOTE OFF of `events` comes before the first NOTE ON.
+fn assert_offs_before_ons(events: &[Timed]) {
+    let first_on = events
+        .iter()
+        .position(|e| matches!(e.action, Action::NoteOn { .. }))
+        .expect("a NOTE ON");
+    assert!(
+        events[first_on..]
+            .iter()
+            .all(|e| !matches!(e.action, Action::NoteOff { .. })),
+        "NOTE OFF after a NOTE ON: {events:?}"
+    );
+}
+
+/// Regression (GA-16, property test seed 17 step 29): an `Immediate` swap with several Hold
+/// parts released and started them part by part (Pad OFF, Pad ON, Bass OFF, Bass ON) at one
+/// instant; also a retriggered step part went out before a later Hold part's release.
+#[test]
+fn immediate_releases_every_part_before_any_new_note() {
+    for pad_rhythm in [Rhythm::Hold, steps(Rate::Bar, 900)] {
+        let mut e = Engine::new(Config::default());
+        let clock = VirtualClock::new();
+        let parts = || vec![pad(pad_rhythm), chord_bass(Rhythm::Hold)];
+        let mut ev = e.handle(t(0), start(parts(), &[0], ChordBars::One));
+        ev.extend(run_until(&mut e, &clock, 500 * MS));
+        let cmd = replace(parts(), &[4], ChordBars::One, ApplyAt::Immediate);
+        let swap = at_time(&mut e, &clock, 500 * MS, cmd);
+        assert!(swap.iter().all(|x| x.at == t(500 * MS)));
+        assert_eq!(offs(&swap, BASS_ROUTE), [(500 * MS, 36)]);
+        assert_eq!(ons(&swap, BASS_ROUTE), [(500 * MS, 43, 100)]);
+        assert!(!offs(&swap, PAD_ROUTE).is_empty() && !ons(&swap, PAD_ROUTE).is_empty());
+        assert_offs_before_ons(&swap);
+        ev.extend(swap);
+        ev.extend(run_until(&mut e, &clock, 2 * BAR));
+        assert_balanced(&ev);
+        assert_ordered(&ev);
+    }
 }
 
 #[test]

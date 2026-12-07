@@ -13,7 +13,7 @@ mod parts_ui;
 pub mod theme;
 pub mod widgets;
 
-pub use front::{Panel, PanelHost, PanelView, UiAction};
+pub use front::{learn_keys, LearnNotice, LearnView, Panel, PanelHost, PanelView, UiAction};
 
 /// `IMPRO_THEME=light|dark` forces a variant; otherwise the system theme is used.
 pub fn theme_from_env() -> egui::ThemePreference {

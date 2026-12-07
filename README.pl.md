@@ -14,20 +14,32 @@ podąża za bieżącym akordem, więc wszystko zostaje w tonacji.
 ## Możliwości
 
 - **Generator progresji** w trzech stylach: Klasyk, Pop (przepływ tonika, subdominanta, dominanta
-  z kadencjami) i Modalny (akordy charakterystyczne dla skali, wampy). Regulujesz złożoność,
+  z kadencjami) i Modalny (akordy charakterystyczne dla skali i wampy). Regulujesz złożoność,
   napięcie, długość frazy i zakończenie frazy. Generator jest deterministyczny: to samo ziarno
   i te same ustawienia zawsze dają tę samą progresję, więc łatwo wrócić do tej, która się podobała.
+- **Harmonia złożona:** pięć opcjonalnych dekoracji progresji (dominanty wtórne z ii–V, akordy
+  zapożyczone z tercją pikardyjską i biegiem bVI–bVII–I, podstawienie trytonowe, przewroty slash,
+  bas pedałowy), sterowanych gałką GĘSTOŚĆ od 0 do 10. Pady akordów mają etykiety funkcji,
+  np. „V7/ii · A7”, a nazwy akordów są zapisane poprawnie dla tonacji.
 - **12 tonacji i 7 skal** (dur, moll, dorycka, frygijska, lidyjska, miksolidyjska, lokrycka),
   od 1 do 16 akordów w progresji, 1, 2 albo 4 takty na akord.
+- **Modulacja:** przełącznik ZMIANA SKOK/MOST przy TONACJI. W trybie MOST zmiana tonacji lub skali
+  gra 2-taktowy most dobrany do odległości między tonacjami i ląduje na nowej tonice;
+  diody TONACJI podpowiadają pokrewne tonacje.
 - **Trzy części, każda na własnym porcie i kanale MIDI:**
   - **PAD**: akordy od 1 do 8 głosów, układ zwarty, otwarty albo szeroki, płynne prowadzenie głosów,
     przewroty, rytm;
   - **BASS**: pryma tonacji albo akordu, warianty z oktawą i kwintą, rytmy od całej nuty do triol
     szesnastkowych, akcenty;
-  - **ARP**: arpeggiator ze wzorcami w górę, w dół, losowo i po akordzie, 1-4 oktawy, ratchet, gate.
+  - **ARP**: arpeggiator ze wzorcami w górę, w dół, losowo i po akordzie, 1-4 oktawy, ratchet, gate
+    oraz opcjonalny losowy kierunek, losowany od nowa przy każdym akordzie (LOS. KIER.).
 - **Tryby akceptacji zmian:** zmiana strukturalna (tonacja, skala, styl itd.) wchodzi od następnego
   taktu, po końcu bieżącej sekwencji albo dopiero po zatwierdzeniu. Progresja nie urywa się w pół
   frazy, chyba że tego chcesz.
+- **Akordy ręcznie:** RĘCZNIE trzyma bieżący akord, dopóki nie skoczysz kliknięciem pada progresji
+  albo przyciskiem DALEJ; skok następuje na początku następnego taktu.
+- **MIDI learn:** sterowanie panelem z kontrolera MIDI: prawy klik na kontrolce, potem ruch
+  pokrętłem albo klawisz. Działa w aplikacji i we wtyczkach VST3 i CLAP.
 - **Bezpieczeństwo nut:** każde NOTE ON ma NOTE OFF. STOP, PANIC, zamknięcie okna i start aplikacji
   wysyłają All Notes Off.
 - Interfejs po polsku i angielsku, przełączany w trakcie gry; motyw ciemny i jasny.
@@ -129,6 +141,15 @@ syntezatora Helm (LV2 przez `jalv`) i łączy MIDI oraz audio. Wymaga PipeWire z
 
 ![Oczekująca zmiana tonacji: D miga, wyświetlacz pokazuje „CZEKA NA ZASTOSUJ”](docs/img/panel-pending-pl.png)
 
+### 3. Sterowanie z kontrolera
+
+Kliknij prawym przyciskiem dowolną kontrolkę, potem pokręć gałką albo naciśnij klawisz na kontrolerze
+MIDI: kontrolka zostaje przypisana (zapala się na niej kropka). Pokrętła i wybory przyjmują CC,
+przełączniki CC albo Note On, przyciski (ZASTOSUJ, LOSUJ ZIARNO, START/STOP, PANIC, DALEJ) Note On
+albo CC. W aplikacji link `MIDI IN` w nagłówku otwiera okno portu wejściowego; podłącz kontroler do
+`improwizator-in` albo wybierz go tam. Mapy zapisują się między uruchomieniami. We wtyczkach VST3
+i CLAP mapy są częścią projektu.
+
 ## Interfejs
 
 Sterowanie myszą:
@@ -136,6 +157,8 @@ Sterowanie myszą:
 - **Pokrętła:** przeciągnij w pionie albo użyj kółka. **Podwójne kliknięcie** przywraca wartość domyślną.
 - **Klawisze:** kliknięcie; dioda pokazuje wybraną opcję.
 - Kółko nad rzędami STYL i KONIEC FRAZY przewija wybór.
+- **Prawy klik:** menu MIDI learn dla kontrolki.
+- Okno skaluje się z zachowaniem proporcji; minimalny rozmiar to 1020x440.
 
 ### Ekran główny HARMONIA
 
@@ -146,15 +169,17 @@ Sterowanie myszą:
 | TEMPO | 20-400 BPM (domyślnie 120), działa od następnego taktu |
 | TAKTY | liczba akordów w progresji, 1-16 (domyślnie 8) |
 | ZIARNO / LOSUJ ZIARNO | ziarno generatora / losowe ziarno |
-| PROGRESJA | pady akordów ze stopniem rzymskim; bieżący świeci |
+| PROGRESJA | pady akordów ze stopniem rzymskim (akordy z dekoracjami pokazują funkcję, np. „V7/ii · A7”); bieżący świeci; w trybie RĘCZNIE kliknięcie ustawia skok w kolejce |
 | SKALA | DUR, MOLL, DORYCKA, FRYGIJSKA, LIDYJSKA, MIKSOLID., LOKRYCKA |
 | TAKTÓW NA AKORD | 1, 2 albo 4 |
-| TONACJA | C-B |
+| TONACJA | C-B; diody podpowiadają pokrewne tonacje |
+| ZMIANA | SKOK (nowa tonacja wchodzi wg trybu akceptacji) albo MOST (2-taktowy most, potem I nowej tonacji) |
 | AKCEPTACJA ZMIAN | kiedy wchodzą zmiany: TAKT (następny takt), SEKW. (koniec sekwencji), SEKW.+OK (koniec sekwencji po ZASTOSUJ) |
+| RĘCZNIE, DALEJ > | trzymanie akordu do skoku (kliknij pad albo DALEJ; skok na początku następnego taktu) |
 | START / STOP, ZASTOSUJ, PANIC | start/stop, zatwierdzenie czekających zmian, wyciszenie nut |
 
 Wyświetlacz pokazuje tonację, skalę, styl, tempo, bieżący akord i jego stopień, nuty PAD, BAS i ARP,
-numer taktu, pozycję w progresji i stan (`GRA`, `STOP`, `OCZEKUJE`, `CZEKA NA ZASTOSUJ`).
+numer taktu, pozycję w progresji i stan (`GRA`, `STOP`, `OCZEKUJE`, `CZEKA NA ZASTOSUJ`, a także `MOST ...` lub `RĘCZNIE -> n`, gdy czeka most albo skok ręczny).
 
 ### BASS i ARP
 
@@ -172,6 +197,7 @@ numer taktu, pozycję w progresji i stan (`GRA`, `STOP`, `OCZEKUJE`, `CZEKA NA Z
 | OKTAWY, RATCHET (arp) | zakres 1-4 oktaw, powtórzenia x1-x4 w kroku |
 | UP, DOWN, UP-DN, RANDOM, AKORD, 1-3-2-4 (arp) | wzorzec arpeggio |
 | CIĄGŁY (arp) | wzorzec biegnie przez zmiany akordów zamiast startować od nowa |
+| LOS. KIER. (arp) | kierunek losowany od nowa przy każdym akordzie (UP, DOWN, UP-DN, 1-3-2-4) |
 
 ### PAD i GENERATOR
 
@@ -191,11 +217,13 @@ numer taktu, pozycję w progresji i stan (`GRA`, `STOP`, `OCZEKUJE`, `CZEKA NA Z
 | NAPIĘCIE | 0-10: ilość napięcia i dominant |
 | FRAZA | długość frazy 2-8 taktów |
 | KONIEC FRAZY | PĘTLA, AUTENTYCZNA (V-I), PLAGALNA (IV-I), PÓŁKADENCJA |
+| GĘSTOŚĆ | 0-10: ile akordów mogą zastąpić dekoracje (0 = żadnego) |
+| DEKORACJE HARMONII | DOM.WT, POŻYCZ., TRYTON, PRZEW., PEDAŁ: przełączniki pięciu dekoracji |
 
-MUTE, PORT/KAN, VELOCITY, GATE i TEMPO działają od razu. Wszystko inne to zmiana strukturalna, która
+MUTE, PORT/KAN, VELOCITY, GATE, TEMPO i RĘCZNIE działają od razu. Wszystko inne to zmiana strukturalna, która
 wchodzi według trybu AKCEPTACJA ZMIAN, i to we wszystkich częściach w tym samym takcie.
 
-Pełny opis każdej kontrolki, trybów akceptacji i generatora: [docs/uzytkowanie.md](docs/uzytkowanie.md).
+Pełny opis każdej kontrolki, trybów akceptacji, generatora, modulacji i MIDI learn: [docs/uzytkowanie.md](docs/uzytkowanie.md).
 
 ## Wtyczki (VST3, CLAP, LV2)
 
@@ -205,8 +233,14 @@ oraz **LV2** (`improwizator.lv2`, URI `urn:improwizator:plugin`). Gotowe paczki:
 CLAP, LV2), Windows x86_64 i macOS 11+ (VST3, CLAP; universal Apple Silicon/Intel).
 
 Wtyczka generuje tę samą progresję i gra te same trzy części, ale **wysyła wyłącznie MIDI, bez
-dźwięku**. Nie ma własnego GUI: używaj ogólnego panelu parametrów hosta (44 parametry, wszystkie
-automatyzowalne). Cały stan, razem z ziarnem, zapisuje się w projekcie hosta.
+dźwięku**. Wtyczki VST3 i CLAP otwierają jako edytor ten sam panel co aplikacja: każda zmiana to
+zmiana parametru hosta (zapisywana jako automatyzacja), a automatyzacja rusza panelem. START, STOP,
+PANIC i PORTY MIDI są pominięte (wtyczka podąża za transportem hosta, a host kieruje jej MIDI),
+pokrętło TEMPO pokazuje tempo hosta. Wtyczka LV2 nie ma własnego GUI: używaj ogólnego panelu
+parametrów hosta. Wszystkie 62 parametry są automatyzowalne we wszystkich formatach. Cały stan,
+razem z ziarnem, językiem i rozmiarem edytora, zapisuje się w projekcie hosta.
+
+![Panel jako edytor VST3 w Ardour](docs/img/plugin-editor.png)
 
 ### Instalacja
 
@@ -253,18 +287,18 @@ stereo: `scripts/bundle-vst3.sh stereo-out`, a potem skopiuj `target/bundled/Imp
 
 | Grupa | Przykłady |
 |---|---|
-| Harmony (1xx) | `Key`, `Scale`, `Chords in Progression`, `Progression Style`, `Complexity`, `Tension`, `Apply Changes` |
+| Harmony (1xx) | `Key`, `Scale`, `Chords in Progression`, `Progression Style`, `Complexity`, `Tension`, `Apply Changes`, `Decoration Density`, `Manual Chords`, `Key Change` |
 | Pad (2xx) | `Pad Mute`, `Pad Velocity`, `Pad Channel`, `Pad Rhythm`, `Pad Voices`, `Pad Chord Type` |
 | Bass (3xx) | `Bass Gate`, `Bass Octave`, `Bass Rhythm`, `Bass Root`, `Bass Notes` |
-| Arp (4xx) | `Arp Rate`, `Arp Pattern`, `Arp Octaves`, `Arp Ratchet`, `Arp Continuous` |
-| Wyzwalacze (9xx) | `Randomize Seed`, `Apply` |
+| Arp (4xx) | `Arp Rate`, `Arp Pattern`, `Arp Octaves`, `Arp Ratchet`, `Arp Continuous`, `Arp Random Direction` |
+| Wyzwalacze (9xx) | `Randomize Seed`, `Apply`, `Next Chord`, `Chord 1`-`8` |
 
 Nazwy parametrów są takie, jak pokazuje host (po angielsku). Pełna lista z zakresami i wartościami
 domyślnymi: [docs/uzytkowanie.md](docs/uzytkowanie.md#9-wtyczki-vst3-clap-lv2).
 
 ### Ograniczenia
 
-- Samodzielna aplikacja działa tylko na Linuksie; wtyczka nie ma własnego GUI (panel parametrów hosta), brak wyjścia audio.
+- Samodzielna aplikacja działa tylko na Linuksie; wtyczka LV2 nie ma własnego panelu (ogólny panel parametrów hosta), żadna wtyczka nie wysyła dźwięku.
 - Sprawdzone dotąd w Ardour 9.8 na Linuksie (VST3 i LV2). Wersje dla Windows i macOS przechodzą
   walidator VST3 Steinberga, ale nie były jeszcze uruchamiane w DAW. Pozostałe hosty (Reaper, Bitwig, Qtractor, Carla) nie są
   zweryfikowane; w krótkim teście Qtractor załadował wtyczkę, ale nie zaobserwowano MIDI. Lista
@@ -293,8 +327,10 @@ domyślnymi: [docs/uzytkowanie.md](docs/uzytkowanie.md#9-wtyczki-vst3-clap-lv2).
 
 - Wyjście zegara MIDI jest gotowe w silniku, ale jeszcze nie w GUI (pusty pasek u dołu jest dla niego
   zarezerwowany).
-- Generator ma style Klasyk, Pop i Modalny, tylko z akordami ze skali; akordy pożyczone, dominanty
-  wtórne i style Jazz/Blues są w planach.
+- Generator ma style Klasyk, Pop i Modalny; akordy spoza skali dają tylko opcjonalne dekoracje
+  harmonii (PRZEW. i PEDAŁ słychać tylko przy basie w trybie AKORD); style Jazz/Blues są w planach.
+- We wtyczkach VST3 i CLAP zmiany z MIDI learn nie są zgłaszane hostowi (jego ogólne suwaki pokazują
+  starą wartość) i nie oznaczają projektu jako zmienionego: zapisz go ręcznie po nauczeniu.
 - Brak priorytetu czasu rzeczywistego: pod dużym obciążeniem CPU timing może pływać o kilka milisekund.
 
 

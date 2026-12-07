@@ -109,6 +109,7 @@ fn part(rng: &mut Rng, id: PartId) -> PartSpec {
             chord_type: rng.chance(2).then(|| rng.pick(&ChordType::ALL)),
             restart: rng.pick(&[ArpRestart::PerChord, ArpRestart::Free]),
             ratchet: rng.below(6) as u8,
+            rnd_dir: false,
         }),
     };
     PartSpec {
@@ -132,15 +133,15 @@ fn parts(rng: &mut Rng) -> Vec<PartSpec> {
 }
 
 fn progression(rng: &mut Rng) -> Progression {
-    Progression {
-        key: Key::new(PitchClass::new(rng.below(12) as u8), rng.pick(&Scale::ALL)),
-        steps: (0..rng.below(5))
+    Progression::diatonic(
+        Key::new(PitchClass::new(rng.below(12) as u8), rng.pick(&Scale::ALL)),
+        (0..rng.below(5))
             .map(|_| ChordStep {
                 degree: rng.below(7) as usize,
                 chord_type: rng.pick(&ChordType::ALL),
             })
             .collect(),
-    }
+    )
 }
 
 fn apply_at(rng: &mut Rng) -> ApplyAt {

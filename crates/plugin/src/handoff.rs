@@ -10,7 +10,13 @@
 //!   processor pushes, the builder pops and drops them.
 //! * `live`: the parameters that reach the engine as cheap commands (mute, velocity, gate,
 //!   channel, fallback tempo, accept mode), stored as `f32` bits.
-//! * `playing`, `flags`: feedback from the processor.
+//! * `jump`: the newest chord jump requested by a trigger (manual mode), see [`Shared::request_jump`].
+//! * `playing`, `flags`, `queued_chord`, `bridge`: feedback from the processor.
+//! * `latest_gen`, `active_gen`, `queued_gen`: generation numbers of the plans. The builder
+//!   numbers every plan it publishes (`latest_gen`); the processor reports the generation of the
+//!   plan the engine plays and of the replacement queued in it, so that the builder can tell
+//!   which key plays (the key a bridge starts from) and which bridge labels belong to the bridge
+//!   that sounds.
 
 use std::cell::UnsafeCell;
 use std::mem::MaybeUninit;
@@ -39,7 +45,8 @@ pub(crate) mod slot {
     pub const ARP_CHANNEL: usize = 10;
     pub const TEMPO_FALLBACK: usize = 11;
     pub const ACCEPT: usize = 12;
-    pub const COUNT: usize = 13;
+    pub const MANUAL: usize = 13;
+    pub const COUNT: usize = 14;
 
     /// Mute, velocity, channel and gate slot of each part, in `PartId::ALL` order.
     pub const MUTE: [usize; 3] = [PAD_MUTE, BASS_MUTE, ARP_MUTE];
@@ -50,7 +57,7 @@ pub(crate) mod slot {
 
 /// Parameter id of each live slot.
 pub(crate) const LIVE_IDS: [u32; slot::COUNT] = [
-    200, 201, 202, 300, 301, 302, 303, 400, 401, 402, 403, 104, 110,
+    200, 201, 202, 300, 301, 302, 303, 400, 401, 402, 403, 104, 110, 117,
 ];
 
 /// Bits of [`Shared::flags`].
@@ -58,6 +65,17 @@ pub(crate) const FLAG_TIME_SIG_WARNING: u32 = 1;
 pub(crate) const FLAG_WAITING_FOR_PLAN: u32 = 2;
 /// A replacement waits in the engine for its bar or sequence start.
 pub(crate) const FLAG_REPLACEMENT_QUEUED: u32 = 4;
+/// The engine changes chords manually.
+pub(crate) const FLAG_MANUAL: u32 = 8;
+/// A key modulation bridge plays (see [`Shared::bridge`]).
+pub(crate) const FLAG_BRIDGE: u32 = 16;
+/// The landing chord I plays after a bridge.
+pub(crate) const FLAG_LANDING: u32 = 32;
+
+/// Target of [`Shared::request_jump`] that means "the next chord".
+const JUMP_NEXT: u64 = 0xFF;
+/// `queued_chord` value for "no jump queued".
+const NO_QUEUED_CHORD: usize = usize::MAX;
 
 pub(crate) struct Shared {
     latest: AtomicPtr<Plan>,
@@ -69,10 +87,22 @@ pub(crate) struct Shared {
     /// Engine bar and chord index, for a UI.
     bar: AtomicU64,
     chord_index: AtomicUsize,
+    /// Chord the engine jumps to at its next bar start; `NO_QUEUED_CHORD` when none.
+    queued_chord: AtomicUsize,
+    /// Newest jump request: `seq << 8 | target`, target `JUMP_NEXT` for the next chord.
+    jump: AtomicU64,
     /// Host tempo of the last block as `f64` bits; NaN when the host gave none.
     host_tempo: AtomicU64,
     /// The builder holds changes that wait for the Apply trigger.
     changes_waiting: AtomicBool,
+    /// Bridge position `index << 8 | len`, valid while [`FLAG_BRIDGE`] is set.
+    bridge: AtomicU32,
+    /// Generation of the newest published plan (0: none yet).
+    latest_gen: AtomicU64,
+    /// Generation of the plan the engine plays (0: none).
+    active_gen: AtomicU64,
+    /// Generation of the replacement queued in the engine (0: none).
+    queued_gen: AtomicU64,
 }
 
 impl Shared {
@@ -86,8 +116,14 @@ impl Shared {
             flags: AtomicU32::new(0),
             bar: AtomicU64::new(0),
             chord_index: AtomicUsize::new(0),
+            queued_chord: AtomicUsize::new(NO_QUEUED_CHORD),
+            jump: AtomicU64::new(0),
             host_tempo: AtomicU64::new(f64::NAN.to_bits()),
             changes_waiting: AtomicBool::new(false),
+            bridge: AtomicU32::new(0),
+            latest_gen: AtomicU64::new(0),
+            active_gen: AtomicU64::new(0),
+            queued_gen: AtomicU64::new(0),
         }
     }
 
@@ -96,6 +132,11 @@ impl Shared {
     /// Puts `plan` in the mailbox; returns the plan it displaces (never taken by the processor).
     pub(crate) fn publish_latest(&self, plan: Box<Plan>) -> Option<Box<Plan>> {
         take_raw(self.latest.swap(Box::into_raw(plan), Ordering::AcqRel))
+    }
+
+    /// Numbers the plan published next; call it before [`Self::publish_latest`].
+    pub(crate) fn set_latest_gen(&self, gen: u64) {
+        self.latest_gen.store(gen, Ordering::Release);
     }
 
     /// Replaces spare `i`; returns the plan it displaces.
@@ -118,6 +159,14 @@ impl Shared {
 
     pub(crate) fn set_changes_waiting(&self, waiting: bool) {
         self.changes_waiting.store(waiting, Ordering::Relaxed);
+    }
+
+    /// Requests a jump to chord `target` (`None`: the next chord). The newest request wins; only
+    /// the builder calls it (single writer).
+    pub(crate) fn request_jump(&self, target: Option<u8>) {
+        let seq = (self.jump.load(Ordering::Relaxed) >> 8).wrapping_add(1);
+        let target = target.map_or(JUMP_NEXT, |t| u64::from(t.min(0xFE)));
+        self.jump.store(seq << 8 | target, Ordering::Release);
     }
 
     // Processor side.
@@ -161,6 +210,30 @@ impl Shared {
         self.chord_index.store(chord_index, Ordering::Relaxed);
     }
 
+    /// The newest jump request: its sequence number and target (`None`: the next chord).
+    pub(crate) fn jump(&self) -> (u64, Option<u8>) {
+        let v = self.jump.load(Ordering::Acquire);
+        let target = v & 0xFF;
+        (v >> 8, (target != JUMP_NEXT).then_some(target as u8))
+    }
+
+    pub(crate) fn set_queued_chord(&self, chord: Option<usize>) {
+        let v = chord.unwrap_or(NO_QUEUED_CHORD);
+        self.queued_chord.store(v, Ordering::Relaxed);
+    }
+
+    /// Generation of the plan the engine plays and of the queued replacement (0: none).
+    pub(crate) fn set_gens(&self, active: u64, queued: u64) {
+        self.active_gen.store(active, Ordering::Release);
+        self.queued_gen.store(queued, Ordering::Release);
+    }
+
+    /// Position in the bridge that plays: `(index, len)`.
+    pub(crate) fn set_bridge(&self, index: u8, len: u8) {
+        self.bridge
+            .store(u32::from(index) << 8 | u32::from(len), Ordering::Relaxed);
+    }
+
     pub(crate) fn set_host_tempo(&self, bpm: Option<f64>) {
         let bits = bpm.filter(|b| b.is_finite()).unwrap_or(f64::NAN).to_bits();
         self.host_tempo.store(bits, Ordering::Relaxed);
@@ -185,6 +258,28 @@ impl Shared {
             self.bar.load(Ordering::Relaxed),
             self.chord_index.load(Ordering::Relaxed),
         )
+    }
+
+    pub(crate) fn queued_chord(&self) -> Option<usize> {
+        Some(self.queued_chord.load(Ordering::Relaxed)).filter(|&c| c != NO_QUEUED_CHORD)
+    }
+
+    pub(crate) fn latest_gen(&self) -> u64 {
+        self.latest_gen.load(Ordering::Acquire)
+    }
+
+    /// Generations of the plan the engine plays and of the queued replacement (0: none).
+    pub(crate) fn gens(&self) -> (u64, u64) {
+        (
+            self.active_gen.load(Ordering::Acquire),
+            self.queued_gen.load(Ordering::Acquire),
+        )
+    }
+
+    /// `(index, len)` of the bridge; meaningful only while [`FLAG_BRIDGE`] is set.
+    pub(crate) fn bridge(&self) -> (u8, u8) {
+        let v = self.bridge.load(Ordering::Relaxed);
+        ((v >> 8) as u8, v as u8)
     }
 
     pub(crate) fn host_tempo(&self) -> Option<f64> {
@@ -303,6 +398,19 @@ mod tests {
             assert_eq!(std::rc::Rc::strong_count(&item), 3);
         }
         assert_eq!(std::rc::Rc::strong_count(&item), 1);
+    }
+
+    #[test]
+    fn jump_requests_carry_a_sequence_and_a_target() {
+        let shared = Shared::new();
+        assert_eq!(shared.jump().0, 0);
+        shared.request_jump(Some(3));
+        assert_eq!(shared.jump(), (1, Some(3)));
+        shared.request_jump(None);
+        assert_eq!(shared.jump(), (2, None));
+        assert_eq!(shared.queued_chord(), None);
+        shared.set_queued_chord(Some(5));
+        assert_eq!(shared.queued_chord(), Some(5));
     }
 
     #[test]

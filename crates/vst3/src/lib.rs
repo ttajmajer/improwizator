@@ -12,6 +12,12 @@
 //!   because the builder needs regular housekeeping ([`Builder::maintain`]) even when nothing is
 //!   automated, and nice-plug has no timer outside of `process`.
 //!
+//! # MIDI learn input
+//!
+//! With `MIDI_INPUT = MidiCCs` the host delivers CC and Note On to `process`, where they go through
+//! the learn table ([`ImproParams::apply_midi`]). A mapped message writes the parameter slot like
+//! a host change; the host is not told, and the builder thread sees the new value when it polls.
+//!
 //! # Output
 //!
 //! Every core event becomes a nice-plug `NoteOn`/`NoteOff` (channel 0-based) or `MidiCC` (the
@@ -26,11 +32,13 @@ pub mod outbox;
 pub mod params;
 
 use editor::{EditorApp, EditorLink};
+use impro_plugin::learn::{CcMemory, MidiMsg, SourceKind};
 use impro_plugin::{
     Block, Builder, BuilderThread, MidiEvent, PluginCore, Processor, Transport as CoreTransport,
 };
 use nice_plug::context::process::SendEventError;
 use nice_plug::editor::dpi::LogicalSize;
+use nice_plug::midi::{Channel, Key};
 use nice_plug::prelude::*;
 use nice_plug_egui::{create_egui_editor, EguiEditor, EguiEditorState, EguiNiceSettings};
 use outbox::{to_note_event, Outbox, Sent};
@@ -46,6 +54,8 @@ pub struct Improwizator {
     builder: Option<Builder>,
     thread: Option<BuilderThread>,
     outbox: Outbox,
+    /// Last CC values for the 64-crossing of triggers; audio thread only.
+    cc_memory: CcMemory,
 }
 
 impl Default for Improwizator {
@@ -63,6 +73,7 @@ impl Default for Improwizator {
             builder: Some(builder),
             thread: None,
             outbox: Outbox::default(),
+            cc_memory: CcMemory::new(),
         }
     }
 }
@@ -105,6 +116,34 @@ fn core_transport(t: &Transport) -> CoreTransport {
     }
 }
 
+/// The MIDI message a learned controller can use: a Control Change or a Note On with velocity > 0.
+/// CC and velocity are scaled to 0-127.
+pub fn midi_message(event: &NoteEvent<()>) -> Option<MidiMsg> {
+    let scale = |v: f32| (v * 127.0).round().clamp(0.0, 127.0) as u8;
+    match *event {
+        NoteEvent::MidiCC {
+            channel, cc, value, ..
+        } if cc < 128 && channel < 16 => Some(MidiMsg {
+            kind: SourceKind::Cc,
+            number: cc,
+            channel,
+            value: scale(value),
+        }),
+        NoteEvent::NoteOn {
+            channel: Channel::Number(channel),
+            key: Key::Number(key),
+            velocity,
+            ..
+        } if velocity > 0.0 && key < 128 && channel < 16 => Some(MidiMsg {
+            kind: SourceKind::Note,
+            number: key,
+            channel,
+            value: scale(velocity).max(1),
+        }),
+        _ => None,
+    }
+}
+
 fn send_to(context: &mut impl ProcessContext<Improwizator>, e: MidiEvent) -> Sent {
     let Some(event) = to_note_event(e) else {
         return Sent::Delivered;
@@ -124,6 +163,7 @@ impl Plugin for Improwizator {
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = Self::LAYOUTS;
+    const MIDI_INPUT: MidiConfig = MidiConfig::MidiCCs;
     const MIDI_OUTPUT: MidiConfig = MidiConfig::MidiCCs;
 
     type Editor = EguiEditor<EditorApp>;
@@ -188,6 +228,11 @@ impl Plugin for Improwizator {
     ) -> ProcessStatus {
         for channel in buffer.as_slice() {
             channel.fill(0.0);
+        }
+        while let Some(event) = context.next_event() {
+            if let Some(msg) = midi_message(&event) {
+                self.params.apply_midi(&mut self.cc_memory, &msg);
+            }
         }
         let t = context.transport();
         let block = Block {

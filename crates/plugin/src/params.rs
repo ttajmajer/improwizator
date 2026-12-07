@@ -38,7 +38,9 @@
 use impro_core::{ChordType, Lead, Scale, Voicing, MAX_VOICES};
 use impro_engine::{ChordBars, MAX_BPM, MIN_BPM};
 use impro_model::accept::AcceptMode;
-use impro_model::logic::{ENDINGS, MAX_BARS, MIN_BARS, PHRASE_MAX, PHRASE_MIN, SLIDER_MAX, STYLES};
+use impro_model::logic::{
+    KeyChange, ENDINGS, MAX_BARS, MIN_BARS, PHRASE_MAX, PHRASE_MIN, SLIDER_MAX, STYLES,
+};
 use impro_model::logic_parts::{
     arp_patterns, ARP_POSITION_MAX, ARP_POSITION_MIN, ARP_RATES, BASS_NOTE_SETS, BASS_OCTAVE_MAX,
     BASS_OCTAVE_MIN, BASS_RHYTHMS, GATE_MAX, GATE_MIN, INVERSIONS, PAD_RHYTHMS, POSITION_MAX,
@@ -80,6 +82,25 @@ pub enum TriggerAction {
     RandomizeSeed,
     /// Send the waiting changes to the engine (what APPLY does in the `SequenceOnApply` mode).
     Apply,
+    /// Jump to the next chord at the next bar (manual mode only).
+    NextChord,
+    /// Jump to chord `n` (0-based) at the next bar (manual mode only).
+    Chord(u8),
+}
+
+impl TriggerAction {
+    /// Number of trigger parameters.
+    pub const COUNT: usize = 11;
+
+    /// Position of this action among the triggers, `0..COUNT`.
+    pub fn index(self) -> usize {
+        match self {
+            TriggerAction::RandomizeSeed => 0,
+            TriggerAction::Apply => 1,
+            TriggerAction::NextChord => 2,
+            TriggerAction::Chord(n) => 3 + usize::from(n),
+        }
+    }
 }
 
 /// True when a trigger parameter goes from `previous` to `now` through its firing edge.
@@ -193,6 +214,10 @@ impl ParamSpec {
         match self.id {
             TRIGGER_RANDOMIZE_SEED => Some(TriggerAction::RandomizeSeed),
             TRIGGER_APPLY => Some(TriggerAction::Apply),
+            TRIGGER_NEXT_CHORD => Some(TriggerAction::NextChord),
+            id @ TRIGGER_CHORD_1..=TRIGGER_CHORD_8 => {
+                Some(TriggerAction::Chord((id - TRIGGER_CHORD_1) as u8))
+            }
             _ => None,
         }
     }
@@ -202,6 +227,12 @@ impl ParamSpec {
 pub const TRIGGER_RANDOMIZE_SEED: u32 = 900;
 /// Id of the trigger that applies waiting changes.
 pub const TRIGGER_APPLY: u32 = 901;
+/// Id of the trigger that jumps to the next chord (manual mode).
+pub const TRIGGER_NEXT_CHORD: u32 = 902;
+/// Id of the trigger that jumps to the first chord; the next seven ids are chords 2-8.
+pub const TRIGGER_CHORD_1: u32 = 903;
+/// Id of the trigger that jumps to the eighth chord.
+pub const TRIGGER_CHORD_8: u32 = 910;
 
 /// The parameter with this id.
 pub fn param_by_id(id: u32) -> Option<&'static ParamSpec> {
@@ -329,6 +360,7 @@ const CHORD_BARS_LABELS: &[&str] = &["1 bar", "2 bars", "4 bars"];
 const STYLE_LABELS: &[&str] = &["Classic", "Pop", "Modal"];
 const ENDING_LABELS: &[&str] = &["Loop", "Authentic", "Plagal", "Half"];
 const ACCEPT_LABELS: &[&str] = &["From bar", "From sequence", "From sequence + Apply"];
+const KEY_CHANGE_LABELS: &[&str] = &["Jump", "Bridge"];
 const CHORD_TYPE_LABELS: &[&str] = &["Triad", "Seventh", "Sus2", "Sus4", "Sixth", "Ninth"];
 const SPREAD_LABELS: &[&str] = &["Close", "Open", "Wide"];
 const INVERSION_LABELS: &[&str] = &["Auto", "Root", "1st", "2nd", "3rd"];
@@ -340,6 +372,20 @@ const BASS_ROOT_LABELS: &[&str] = &["Key", "Chord"];
 const BASS_NOTES_LABELS: &[&str] = &["1", "1+8", "1+5", "1+5+8"];
 const ARP_RATE_LABELS: &[&str] = &["1/8", "1/16", "1/8T", "1/16T"];
 const ARP_PATTERN_LABELS: &[&str] = &["Up", "Down", "Up-Down", "Random", "As chord", "1-3-2-4"];
+
+macro_rules! chord_trigger {
+    ($id:expr, $key:expr, $name:expr) => {
+        ParamSpec {
+            id: $id,
+            key: $key,
+            name: $name,
+            kind: ParamKind::Trigger,
+            default: 0.0,
+            get: |_| 0.0,
+            set: |_, _| {},
+        }
+    };
+}
 
 /// Every automatable parameter, in the order a host lists them.
 pub static PARAMS: &[ParamSpec] = &[
@@ -375,6 +421,18 @@ pub static PARAMS: &[ParamSpec] = &[
         s => s.setup.params.ending),
     enum_param!(110, "accept", "Apply Changes", ACCEPT_LABELS, 2, &AcceptMode::ALL,
         s => s.accept),
+    bool_param!(111, "deco.secdom", "Secondary Dominants", false,
+        s => s.setup.params.deco.secdom),
+    bool_param!(112, "deco.borrow", "Borrowed Chords", false, s => s.setup.params.deco.borrow),
+    bool_param!(113, "deco.tritone", "Tritone Substitution", false,
+        s => s.setup.params.deco.tritone),
+    bool_param!(114, "deco.slash", "Slash Bass", false, s => s.setup.params.deco.slash),
+    bool_param!(115, "deco.pedal", "Pedal Bass", false, s => s.setup.params.deco.pedal),
+    int_param!(116, "deco.amount", "Decoration Density", 0, 10, 5, u8, 0,
+        s => s.setup.params.deco.amount),
+    bool_param!(117, "manual", "Manual Chords", false, s => s.setup.params.manual),
+    enum_param!(118, "key_change", "Key Change", KEY_CHANGE_LABELS, 0, &KeyChange::ALL,
+        s => s.setup.params.key_change),
     // Pad.
     bool_param!(200, "pad.mute", "Pad Mute", false, s => s.setup.pad.muted),
     int_param!(201, "pad.velocity", "Pad Velocity", 1, 127, 85, u8, 0,
@@ -431,6 +489,7 @@ pub static PARAMS: &[ParamSpec] = &[
         s => s.setup.arp.restart == ArpRestart::Free,
         on => s.setup.arp.restart = if on { ArpRestart::Free } else { ArpRestart::PerChord }),
     int_param!(410, "arp.ratchet", "Arp Ratchet", 1, 4, 1, u8, 0, s => s.setup.arp.ratchet),
+    bool_param!(411, "arp.rnd_dir", "Arp Random Direction", false, s => s.setup.arp.rnd_dir),
     // Triggers.
     ParamSpec {
         id: TRIGGER_RANDOMIZE_SEED,
@@ -450,4 +509,21 @@ pub static PARAMS: &[ParamSpec] = &[
         get: |_| 0.0,
         set: |_, _| {},
     },
+    ParamSpec {
+        id: TRIGGER_NEXT_CHORD,
+        key: "trigger.next_chord",
+        name: "Next Chord",
+        kind: ParamKind::Trigger,
+        default: 0.0,
+        get: |_| 0.0,
+        set: |_, _| {},
+    },
+    chord_trigger!(903, "trigger.chord_1", "Jump to Chord 1"),
+    chord_trigger!(904, "trigger.chord_2", "Jump to Chord 2"),
+    chord_trigger!(905, "trigger.chord_3", "Jump to Chord 3"),
+    chord_trigger!(906, "trigger.chord_4", "Jump to Chord 4"),
+    chord_trigger!(907, "trigger.chord_5", "Jump to Chord 5"),
+    chord_trigger!(908, "trigger.chord_6", "Jump to Chord 6"),
+    chord_trigger!(909, "trigger.chord_7", "Jump to Chord 7"),
+    chord_trigger!(910, "trigger.chord_8", "Jump to Chord 8"),
 ];

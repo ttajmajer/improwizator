@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use impro_plugin::{ParamKind, PluginState, PARAMS};
+use impro_plugin::{param_by_key, ParamKind, PluginState, PARAMS};
 use std::ffi::CStr;
 use std::time::Duration;
 
@@ -111,18 +111,20 @@ fn descriptor_uri_and_generated_files_agree() {
 }
 
 #[test]
-fn port_layout_is_two_atom_ports_then_one_control_per_param() {
-    assert_eq!(PARAMS.len(), 44);
-    assert_eq!(impro_lv2::port_count(), 46);
+fn port_layout_is_two_atom_ports_then_controls_then_midi_in() {
+    assert_eq!(PARAMS.len(), 62);
+    assert_eq!(impro_lv2::port_count(), 65);
+    assert_eq!(impro_lv2::port_midi_in(), 64);
     let ttl = impro_lv2::ttl::plugin_ttl();
     let indices: Vec<u32> = ttl
         .lines()
         .filter_map(|l| l.trim().strip_prefix("lv2:index "))
         .map(|v| v.trim_end_matches(" ;").parse().unwrap())
         .collect();
-    assert_eq!(indices, (0..46).collect::<Vec<u32>>());
-    assert_eq!(ttl.matches("atom:AtomPort").count(), 2);
-    assert_eq!(ttl.matches("lv2:ControlPort").count(), 44);
+    assert_eq!(indices, (0..65).collect::<Vec<u32>>());
+    assert_eq!(ttl.matches("atom:AtomPort").count(), 3);
+    assert!(ttl.contains("lv2:symbol \"midi_in\""));
+    assert_eq!(ttl.matches("lv2:ControlPort").count(), 62);
 }
 
 /// Reads `lv2:<name> <number>` from a port block.
@@ -201,6 +203,14 @@ fn port_indices_of_the_first_params_are_pinned() {
         "phrase",
         "ending",
         "accept",
+        "deco.secdom",
+        "deco.borrow",
+        "deco.tritone",
+        "deco.slash",
+        "deco.pedal",
+        "deco.amount",
+        "manual",
+        "key_change",
         "pad.mute",
         "pad.velocity",
         "pad.channel",
@@ -232,8 +242,18 @@ fn port_indices_of_the_first_params_are_pinned() {
         "arp.accent",
         "arp.continuous",
         "arp.ratchet",
+        "arp.rnd_dir",
         "trigger.randomize_seed",
         "trigger.apply",
+        "trigger.next_chord",
+        "trigger.chord_1",
+        "trigger.chord_2",
+        "trigger.chord_3",
+        "trigger.chord_4",
+        "trigger.chord_5",
+        "trigger.chord_6",
+        "trigger.chord_7",
+        "trigger.chord_8",
     ];
     assert!(PARAMS.len() >= PINNED.len());
     for (i, key) in PINNED.iter().enumerate() {
@@ -691,4 +711,166 @@ fn restored_seed_drives_the_notes() {
     let a = play(0x1234_5678_9abc_def0);
     assert_eq!(a, play(0x1234_5678_9abc_def0), "same seed, same notes");
     assert_ne!(a, play(0x0fed_cba9_8765_4321), "another seed, other notes");
+}
+
+// ---- MIDI learn input ----
+
+const LEARN_MAP: &str = "impro-learn v1\nomni=0\nmap=cc:1:20=pad.voices\nmap=cc:1:21=trigger.randomize_seed\nmap=note:1:36=pad.mute\nmap=cc:2:22=key\n";
+
+fn learned_host() -> Host {
+    let mut h = Host::new(48_000.0);
+    let mut store = h.learn_store(LEARN_MAP);
+    assert_eq!(h.restore(&mut store), 0);
+    h.activate();
+    h.run(64);
+    settle();
+    h
+}
+
+fn value_of(h: &mut Host, key: &str) -> f64 {
+    param_by_key(key).unwrap().get(&h.saved_state())
+}
+
+#[test]
+fn mapped_cc_and_note_change_parameters_and_unmapped_do_nothing() {
+    let mut h = learned_host();
+    let voices = param_by_key("pad.voices").unwrap();
+    let before = value_of(&mut h, "pad.voices");
+    h.set_midi(&[&[0xB0, 20, 127]]);
+    h.run(64);
+    let after = value_of(&mut h, "pad.voices");
+    assert_ne!(after, before);
+    assert_eq!(after, impro_plugin::learn::cc_to_value(voices, 127));
+
+    assert_eq!(value_of(&mut h, "pad.mute"), 0.0);
+    h.set_midi(&[&[0x90, 36, 100]]);
+    h.run(64);
+    assert_eq!(value_of(&mut h, "pad.mute"), 1.0, "Note On toggles");
+    h.set_midi(&[&[0x80, 36, 0], &[0x90, 36, 0]]);
+    h.run(64);
+    assert_eq!(
+        value_of(&mut h, "pad.mute"),
+        1.0,
+        "Note Off / velocity 0 ignored"
+    );
+    h.set_midi(&[&[0x90, 36, 100]]);
+    h.run(64);
+    assert_eq!(value_of(&mut h, "pad.mute"), 0.0);
+
+    let state = h.saved_state();
+    h.set_midi(&[
+        &[0xB0, 99, 127],
+        &[0xB1, 20, 127],
+        &[0x90, 40, 100],
+        &[0xE0, 0, 64],
+        &[0xB0, 20],
+    ]);
+    h.run(64);
+    assert_eq!(h.saved_state(), state, "unmapped or invalid messages");
+}
+
+#[test]
+fn mapped_cc_fires_a_trigger_and_the_host_port_can_still_override() {
+    let mut h = learned_host();
+    let seed0 = h.saved_state().setup.params.seed;
+    h.set_midi(&[&[0xB0, 21, 127]]);
+    h.run(64);
+    let seed1 = wait_for_seed(&mut h, |s| s != seed0);
+    assert_ne!(seed1, seed0);
+
+    h.set_midi(&[&[0xB0, 20, 127]]);
+    h.run(64);
+    let midi_value = value_of(&mut h, "pad.voices");
+    h.run(64);
+    assert_eq!(value_of(&mut h, "pad.voices"), midi_value, "port unchanged");
+    h.set_control("pad.voices", 2.0);
+    h.run(64);
+    assert_eq!(value_of(&mut h, "pad.voices"), 2.0, "a moved port wins");
+    // in one block, MIDI is applied after the ports
+    h.set_control("pad.voices", 3.0);
+    h.set_midi(&[&[0xB0, 20, 0]]);
+    h.run(64);
+    assert_eq!(
+        value_of(&mut h, "pad.voices"),
+        impro_plugin::learn::cc_to_value(param_by_key("pad.voices").unwrap(), 0)
+    );
+}
+
+#[test]
+fn midi_without_a_loaded_map_does_nothing() {
+    let mut h = Host::new(48_000.0);
+    h.activate();
+    h.run(64);
+    h.set_midi(&[&[0xB0, 20, 127], &[0x90, 36, 100]]);
+    h.run(64);
+    assert_eq!(h.saved_state(), PluginState::default());
+}
+
+#[test]
+fn learn_map_is_saved_with_the_state_and_survives_a_round_trip() {
+    let mut a = learned_host();
+    let key = a.urid(LEARN_KEY);
+    let string = a.urid(ATOM_STRING);
+    let mut store = a.save();
+    let (bytes, ty, flags) = &store[&key];
+    assert_eq!(*ty, string);
+    assert_eq!(*flags, 1 | 2);
+    assert_eq!(bytes.last(), Some(&0), "NUL-terminated");
+    let text = std::str::from_utf8(&bytes[..bytes.len() - 1]).unwrap();
+    assert_eq!(
+        impro_plugin::learn::LearnConfig::from_text(text),
+        impro_plugin::learn::LearnConfig::from_text(LEARN_MAP)
+    );
+
+    let mut b = Host::new(44_100.0);
+    assert_eq!(b.restore(&mut store), 0);
+    b.activate();
+    b.run(64);
+    b.set_midi(&[&[0xB0, 20, 127], &[0x90, 36, 100]]);
+    b.run(64);
+    assert_eq!(value_of(&mut b, "pad.mute"), 1.0);
+    assert_ne!(
+        value_of(&mut b, "pad.voices"),
+        param_by_key("pad.voices").unwrap().default
+    );
+    let again = b.save();
+    assert_eq!(again[&key].0, store[&key].0, "saved text is stable");
+}
+
+#[test]
+fn state_without_the_learn_property_clears_the_map() {
+    let mut h = learned_host();
+    let state_key = h.urid(STATE_KEY);
+    let mut old = h.save();
+    old.retain(|k, _| *k == state_key);
+    assert_eq!(h.restore(&mut old), 0);
+    h.run(64);
+    h.set_midi(&[&[0xB0, 20, 127], &[0x90, 36, 100]]);
+    h.run(64);
+    assert_eq!(h.saved_state(), PluginState::default(), "map is empty");
+    let learn_key = h.urid(LEARN_KEY);
+    let saved = h.save();
+    let text = std::str::from_utf8(&saved[&learn_key].0[..saved[&learn_key].0.len() - 1]).unwrap();
+    assert!(impro_plugin::learn::LearnConfig::from_text(text)
+        .map
+        .is_empty());
+}
+
+#[test]
+fn learn_property_of_the_wrong_type_or_garbage_gives_an_empty_map() {
+    let mut h = learned_host();
+    let key = h.urid(LEARN_KEY);
+    let chunk = h.urid("http://lv2plug.in/ns/ext/atom#Chunk");
+    let mut store = h.learn_store(LEARN_MAP);
+    store.get_mut(&key).unwrap().1 = chunk;
+    assert_eq!(h.restore(&mut store), 0);
+    h.set_midi(&[&[0xB0, 20, 127]]);
+    h.run(64);
+    assert_eq!(h.saved_state(), PluginState::default());
+
+    let mut garbage = h.learn_store("nonsense\nmap=cc:99:1=nothing\n\u{1}\u{2}");
+    assert_eq!(h.restore(&mut garbage), 0);
+    h.set_midi(&[&[0xB0, 20, 127]]);
+    h.run(64);
+    assert_eq!(h.saved_state(), PluginState::default());
 }

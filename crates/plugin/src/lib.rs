@@ -18,20 +18,25 @@
 pub mod builder;
 mod handoff;
 pub mod host;
+pub mod learn;
+pub mod learn_rt;
 pub mod outbox;
 pub mod params;
 pub mod processor;
 pub mod state;
 pub mod sync;
 
-pub use builder::{build_engine_plan, BuildError, Builder, Feedback, Monitor, PluginCore, Status};
+pub use builder::{
+    build_engine_plan, BridgeState, Bridges, BuildError, Builder, Feedback, Monitor, PluginCore,
+    Status,
+};
 pub use host::{Block, MidiEvent, Transport};
 pub use outbox::{Outbox, Sent};
 pub use processor::{Processor, DRIFT_THRESHOLD_BEATS, JUMP_THRESHOLD_BEATS};
 
 pub use params::{
     is_rising_edge, param_by_id, param_by_key, ParamKind, ParamSpec, TriggerAction, PARAMS,
-    TRIGGER_APPLY, TRIGGER_RANDOMIZE_SEED,
+    TRIGGER_APPLY, TRIGGER_CHORD_1, TRIGGER_CHORD_8, TRIGGER_NEXT_CHORD, TRIGGER_RANDOMIZE_SEED,
 };
 pub use state::{PluginState, StateError, STATE_HEADER, STATE_VERSION};
 pub use sync::{AtomicParams, BuilderThread, ParamSource, ParamSync};

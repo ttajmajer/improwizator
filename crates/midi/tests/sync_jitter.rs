@@ -130,16 +130,16 @@ fn stats(mut values: Vec<f64>) -> Stats {
 }
 
 fn progression() -> Progression {
-    Progression {
-        key: Key::new(PitchClass::C, Scale::Major),
-        steps: [0, 3, 4, 0]
+    Progression::diatonic(
+        Key::new(PitchClass::C, Scale::Major),
+        [0, 3, 4, 0]
             .iter()
             .map(|&degree| ChordStep {
                 degree,
                 chord_type: ChordType::Triad,
             })
             .collect(),
-    }
+    )
 }
 
 fn parts(three: bool) -> Vec<PartSpec> {
